@@ -17,6 +17,7 @@ require (
 	github.com/jessevdk/go-flags v1.6.1
 	github.com/lightninglabs/aperture v0.6.2-0.20261123212612-7d534da38670
 	github.com/stretchr/testify v1.12.1
+	google.golang.org/grpc v1.83.2
 	modernc.org/sqlite v1.29.10
 )
 
@@ -37,7 +38,6 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
-	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	modernc.org/gc/v3 v3.0.0-20240107210532-573471604cb6 // indirect
 	modernc.org/libc v1.49.3 // indirect
