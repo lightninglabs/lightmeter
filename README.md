@@ -35,8 +35,9 @@ lightmeter does four jobs, and none of them belongs in a generic proxy:
 
 - **Prices tokens.** Each model has an upstream USD price per million input
   tokens and per million output tokens. lightmeter adds your margin, converts
-  at the BTC-USD rate, and rounds up to whole msat per token. The rounding
-  always favors the seller, and any positive price floors at 1 msat.
+  at the BTC-USD rate, and rounds up to whole msat per thousand tokens. The
+  rounding always favors the seller, and any positive price floors at 1 msat
+  per thousand tokens.
 - **Sells bundles.** One payment buys a bundle of tokens, one million by
   default, sized per model if you like. The buyer then draws it down across as
   many requests as the balance covers, with no payment round trip on each one.
@@ -159,14 +160,15 @@ grpcurl -plaintext -import-path ../aperture/pricesrpc -proto prices.proto \
 
 ```json
 {
-  "priceSats": "2000"
+  "priceSats": "1750"
 }
 ```
 
-Here is where 2,000 comes from. With a 25% margin, $0.60 and $2.20 per
-million tokens become $0.75 and $2.75. At $100,000 per BTC that is 0.75 and
-2.75 msat per token, which round up to 1 and 3. A bundle is priced at the
-average of the two, 2 msat per token, and a million of them is 2,000 sats.
+Here is where 1,750 comes from. With a 25% margin, $0.60 and $2.20 per
+million tokens become $0.75 and $2.75. At $100,000 per BTC that is 750 and
+2,750 msat per thousand tokens. A bundle is priced at the average of the
+input and output rates, 1,750 msat per thousand tokens, so a million tokens
+cost 1,750 sats.
 
 **5. Put aperture in front of it.** In aperture's config, give the service a
 `dynamicprice` block with `metered: true`. Without `metered`, aperture only
@@ -236,7 +238,7 @@ go build -o lightmeterd ./cmd/lightmeterd
 - Bundle booking, reservation and debit logic belongs in aperture's `meterd`.
   Change it there, never here.
 - Rounding never favors the buyer. msat rates round up, and a positive USD
-  price is never below 1 msat per token.
+  price is never below 1 msat per thousand tokens.
 - A `RateSource` must fail to resolve a model it does not know. Falling back to
   a default would let a cheap bundle pay for an expensive model.
 - `go.mod` must copy aperture's `replace` directives, since Go does not apply

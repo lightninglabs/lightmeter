@@ -66,9 +66,22 @@ type ModelPricing struct {
 	// (completion) tokens.
 	OutputUSDPerMTok float64 `yaml:"outputusdpermtok"`
 
+	// CachedInputUSDPerMTok is the upstream USD price per million input
+	// tokens served from the prompt cache. When set, cached prompt tokens
+	// are debited at this fraction of the input price; zero bills them as
+	// fresh input.
+	CachedInputUSDPerMTok float64 `yaml:"cachedinputusdpermtok"`
+
 	// BundleTokens overrides the daemon-wide bundle size for this model
 	// when positive.
 	BundleTokens int64 `yaml:"bundletokens"`
+
+	// BundleSats, when positive, fixes the bundle price in satoshis instead
+	// of its size: each rate refresh sizes the bundle so it quotes exactly
+	// this many sats. Useful when the receiving wallet has a minimum invoice
+	// amount, or to keep a bundle under a buyer's per-payment cap. Takes
+	// precedence over bundletokens.
+	BundleSats int64 `yaml:"bundlesats"`
 }
 
 // BTCUSDConfig configures how the daemon learns the BTC-USD rate used to
@@ -354,6 +367,34 @@ func (c *Config) validate() error {
 		if err != nil {
 			return err
 		}
+		err = finite(name+" cachedinputusdpermtok", m.CachedInputUSDPerMTok)
+		if err != nil {
+			return err
+		}
+		// With no input price the cache price has nothing to discount
+		// from, so any positive value is an error rather than a no-op.
+		if m.CachedInputUSDPerMTok < 0 ||
+			m.CachedInputUSDPerMTok > m.InputUSDPerMTok {
+
+			return fmt.Errorf("model %s: cachedinputusdpermtok must be "+
+				"between 0 and inputusdpermtok", name)
+		}
+		if m.BundleSats < 0 {
+			return fmt.Errorf("model %s: bundlesats must not be "+
+				"negative", name)
+		}
+		if m.BundleSats > 0 {
+			if m.BundleTokens > 0 {
+				return fmt.Errorf("model %s: bundlesats and "+
+					"bundletokens are exclusive; set one",
+					name)
+			}
+			if m.InputUSDPerMTok <= 0 && m.OutputUSDPerMTok <= 0 {
+				return fmt.Errorf("model %s: bundlesats needs "+
+					"a positive input or output USD rate",
+					name)
+			}
+		}
 		if m.InputUSDPerMTok < 0 || m.OutputUSDPerMTok < 0 {
 			return fmt.Errorf("model %s has negative USD rates",
 				name)
@@ -379,10 +420,24 @@ func (c *Config) validate() error {
 		}
 	}
 
-	if c.Pricing.DefaultUSD != nil {
-		err := checkRates("defaultusd", c.Pricing.DefaultUSD)
+	if d := c.Pricing.DefaultUSD; d != nil {
+		err := checkRates("defaultusd", d)
 		if err != nil {
 			return err
+		}
+
+		// The defaults apply to every discovered model, so a fixed
+		// bundle price or one cache discount would be the same for all
+		// of them, whatever their own rates.
+		if d.BundleSats > 0 {
+			return fmt.Errorf("pricing.defaultusd cannot set " +
+				"bundlesats: it would price every discovered " +
+				"model at the same bundle size")
+		}
+		if d.CachedInputUSDPerMTok > 0 {
+			return fmt.Errorf("pricing.defaultusd cannot set " +
+				"cachedinputusdpermtok: one discount would " +
+				"apply to every discovered model")
 		}
 	}
 

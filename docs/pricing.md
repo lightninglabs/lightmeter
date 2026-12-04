@@ -9,33 +9,33 @@ it.
 
 Baseten publishes model prices in USD per million tokens, split by
 direction (input/prompt vs output/completion). Lightning amounts are
-millisatoshis. The bridge, `pricing.MsatPerToken`:
+millisatoshis. The bridge, `pricing.MsatPerThousandTokens`:
 
 ```
-msat_per_token = usd_per_mtok / 1e6        USD per token
-               / btc_usd                    BTC per token
-               * 1e8                        sat per token
-               * 1e3                        msat per token
-               * (1 + margin/100)
-
-             = usd_per_mtok * 1e5 * (1 + margin/100) / btc_usd
+msat_per_ktok = usd_per_mtok * 1e8 * (1 + margin/100) / btc_usd
 ```
 
-A worked example: GLM-4.7 output at $2.15 per MTok, 25% margin, BTC at
-$100,000:
+Per thousand tokens, so a price below 1 msat per token keeps its real value,
+which meterd prefers. The per-token rate
+`pricing.MsatPerToken` remains only for the sanity check that a positive USD
+price converts to a positive amount.
+
+A worked example: output at $2.15 per MTok, 25% margin, BTC at $100,000:
 
 ```
-2.15 * 100000 * 1.25 / 100000 = 2.6875  →  3 msat per token
+2.15 * 1e8 * 1.25 / 100000 = 2687.5  →  2,688 msat per thousand tokens
 ```
 
 Two rounding rules protect the seller:
 
 - The result **rounds up** (`math.Ceil`), never down.
-- Any positive USD price floors at **1 msat per token**. A cost never
-  converts to free, no matter how strong bitcoin gets.
+- Any positive USD price floors at **1 msat per thousand tokens**. A cost
+  never converts to free, no matter how strong bitcoin gets.
+- Floating-point noise below a billionth of a unit is dropped before the
+  rounding, so an exact price stays exact: 2,750 msat is not 2,751.
 
-These per-token msat rates are exactly what the embedded meterd core prices
-with: a bundle quote is `ceil(bundleTokens * (input + output) / 2 / 1000)`
+These per-thousand-token msat rates are exactly what the embedded meterd core
+prices with: a bundle quote is `ceil(bundleTokens * (input + output) / 2,000,000)`
 sats (the blended rate), and usage reports debit bundle tokens weighted by
 direction when the response's usage object splits them, so the msat value
 drawn down always matches the msat value served.
@@ -108,8 +108,8 @@ One L402 payment buys one bundle. Size is policy:
   well, but little enough that a client's unspent balance stays an
   acceptable float.
 
-The trade is prepayment float against payment frequency. At 1M tokens of
-GLM-4.7 with the numbers above, a bundle quotes roughly 2,000 sats; a
+The trade is prepayment float against payment frequency. At 1M tokens at
+the README's example prices, a bundle quotes 1,750 sats; a
 buyer burning 1,000 tokens per request pays about once per thousand
 requests.
 
