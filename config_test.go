@@ -91,3 +91,52 @@ func TestValidateDiscoveryDefaultModel(t *testing.T) {
 	cfg.Pricing.DefaultUSD = nil
 	require.Error(t, cfg.validate())
 }
+
+// TestValidateCachedPriceNeedsInput checks that a cached-input price is
+// rejected when there is no input price to discount, instead of being
+// accepted and doing nothing.
+func TestValidateCachedPriceNeedsInput(t *testing.T) {
+	cfg := validConfig()
+	cfg.Models["glm"].InputUSDPerMTok = 0
+	cfg.Models["glm"].CachedInputUSDPerMTok = 0.5
+	require.ErrorContains(t, cfg.validate(), "cachedinputusdpermtok")
+}
+
+// TestValidateBundleSats checks the sats-priced bundle rules: it needs a
+// rate to size from, and it cannot be combined with a token size.
+func TestValidateBundleSats(t *testing.T) {
+	cfg := validConfig()
+	cfg.Models["glm"].BundleSats = 1000
+	cfg.Models["glm"].InputUSDPerMTok = 0
+	cfg.Models["glm"].OutputUSDPerMTok = 0
+	require.ErrorContains(t, cfg.validate(), "positive input or output")
+
+	cfg = validConfig()
+	cfg.Models["glm"].BundleSats = 1000
+	cfg.Models["glm"].BundleTokens = 500_000
+	require.ErrorContains(t, cfg.validate(), "exclusive")
+
+	cfg = validConfig()
+	cfg.Models["glm"].BundleSats = 1000
+	require.NoError(t, cfg.validate())
+}
+
+// TestValidateDefaultUSDNoPerModelOverrides checks that discovery defaults
+// cannot carry a fixed bundle price or a cache discount, since those would
+// apply to every discovered model.
+func TestValidateDefaultUSDNoPerModelOverrides(t *testing.T) {
+	cfg := validConfig()
+	cfg.Pricing.DefaultUSD = &ModelPricing{
+		InputUSDPerMTok:  1,
+		OutputUSDPerMTok: 2,
+		BundleSats:       1000,
+	}
+	require.ErrorContains(t, cfg.validate(), "bundlesats")
+
+	cfg.Pricing.DefaultUSD = &ModelPricing{
+		InputUSDPerMTok:       1,
+		OutputUSDPerMTok:      2,
+		CachedInputUSDPerMTok: 0.1,
+	}
+	require.ErrorContains(t, cfg.validate(), "cachedinputusdpermtok")
+}

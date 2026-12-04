@@ -131,6 +131,12 @@ tokens but produced no usage object). A *growing* negative delta is the
 alarm condition: the provider is billing usage the meter never charged
 for, i.e. the seller is leaking money. Alert on its slope, not its value.
 
+Cached-input pricing shifts the expected delta. Recon compares weighted
+ledger tokens (a cached prompt token counts at its discounted value) with
+the provider's raw counts, so a fully billed request with a cache hit shows
+a negative delta by design. The alarm is still the slope of the unexplained
+part: a growing gap that the cache hits do not account for.
+
 ## Failure modes
 
 | Failure | Behavior | Operator action |

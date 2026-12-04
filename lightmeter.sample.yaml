@@ -40,6 +40,13 @@ models:
     outputusdpermtok: 2.15
     # Optional per-model bundle size override.
     # bundletokens: 500000
+    # Optional: price a bundle in sats instead of size. Each refresh sizes
+    # it to quote this many sats, never under it. Excludes bundletokens.
+    # bundlesats: 1000
+    # Optional: cached prompt tokens are billed at this USD per MTok price
+    # instead of the input price. Needs inputusdpermtok, and must not exceed
+    # it. Not allowed under pricing.defaultusd.
+    # cachedinputusdpermtok: 0.1
 
 pricing:
   # The markup applied on top of the upstream USD price, in percent. A
