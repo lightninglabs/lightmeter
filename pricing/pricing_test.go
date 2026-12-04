@@ -6,7 +6,11 @@ import (
 	"math"
 	"testing"
 
+	"github.com/lightninglabs/aperture/meterd"
+	"github.com/lightninglabs/aperture/pricesrpc"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // TestMsatPerToken checks the USD to msat conversion math.
@@ -87,7 +91,7 @@ func TestTableResolveAndBundles(t *testing.T) {
 	// An unknown model fails closed, per the RateSource contract, while
 	// a request naming no model falls back to the default.
 	_, _, err = table.ResolveModel("bogus")
-	require.ErrorContains(t, err, "unknown model")
+	require.ErrorIs(t, err, meterd.ErrUnknownModel)
 
 	model, _, err = table.ResolveModel("")
 	require.NoError(t, err)
@@ -140,7 +144,104 @@ func TestTableDiscoveryFailure(t *testing.T) {
 	// The discovered-only model is absent, so it fails closed rather
 	// than riding the default model's rates.
 	_, _, err = table.ResolveModel("new-model")
-	require.ErrorContains(t, err, "unknown model")
+	require.ErrorIs(t, err, meterd.ErrUnknownModel)
+}
+
+// chatRequestText renders a serialized chat completion request naming the
+// given model, as aperture forwards it to the pricer.
+func chatRequestText(model string) string {
+	body := fmt.Sprintf(
+		`{"model":%q,"messages":[{"role":"user","content":"hi"}]}`,
+		model,
+	)
+
+	return "POST /v1/chat/completions HTTP/1.1\r\n" +
+		"Host: backend.example\r\n" +
+		"Content-Type: application/json\r\n" +
+		fmt.Sprintf("Content-Length: %d\r\n", len(body)) +
+		"\r\n" + body
+}
+
+// TestTableUnknownModelIsInvalidArgument checks that meterd, pricing from
+// the table, answers a model the table cannot price as the client's error
+// (InvalidArgument, a 400 at the proxy) and not as an internal one.
+func TestTableUnknownModelIsInvalidArgument(t *testing.T) {
+	ctx := context.Background()
+
+	newServer := func(cfg TableConfig) *meterd.Server {
+		table, err := NewTable(ctx, cfg)
+		require.NoError(t, err)
+
+		server, err := meterd.NewServer(
+			&meterd.Config{BundleTokens: 1_000_000},
+			meterd.WithRateSource(table),
+		)
+		require.NoError(t, err)
+
+		return server
+	}
+
+	priceWith := func(server *meterd.Server, text string) error {
+		_, err := server.GetPrice(ctx, &pricesrpc.GetPriceRequest{
+			Path:            "/v1/chat/completions",
+			HttpRequestText: text,
+		})
+
+		return err
+	}
+
+	server := newServer(testTableConfig(nil))
+
+	// A priced model quotes.
+	require.NoError(t, priceWith(server, chatRequestText("glm")))
+
+	// An unknown model is the client's error.
+	err := priceWith(server, chatRequestText("bogus"))
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+	require.ErrorContains(t, err, `unknown model "bogus"`)
+
+	// ChallengeMinted resolves the model the same way.
+	_, err = server.ChallengeMinted(ctx, &pricesrpc.ChallengeMintedRequest{
+		TokenId:         "token",
+		HttpRequestText: chatRequestText("bogus"),
+	})
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+
+	// A request naming no model, with no default model to fall back to,
+	// is also the client's error.
+	cfg := testTableConfig(nil)
+	cfg.DefaultModel = ""
+	noDefault := newServer(cfg)
+
+	err = priceWith(noDefault, "POST /v1/chat/completions HTTP/1.1\r\n"+
+		"Host: backend.example\r\n\r\n")
+	require.Equal(t, codes.InvalidArgument, status.Code(err))
+}
+
+// TestTableResolveNoModel checks how ResolveModel answers a request naming
+// no model: with no default configured it is the client's error, and with
+// a configured default missing from the table it is the seller's.
+func TestTableResolveNoModel(t *testing.T) {
+	ctx := context.Background()
+
+	cfg := testTableConfig(nil)
+	cfg.DefaultModel = ""
+	table, err := NewTable(ctx, cfg)
+	require.NoError(t, err)
+
+	_, _, err = table.ResolveModel("")
+	require.ErrorIs(t, err, meterd.ErrUnknownModel)
+	require.ErrorContains(t, err, "no default model configured")
+
+	cfg = testTableConfig(nil)
+	cfg.DefaultModel = "missing"
+	table, err = NewTable(ctx, cfg)
+	require.NoError(t, err)
+
+	_, _, err = table.ResolveModel("")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, meterd.ErrUnknownModel)
+	require.ErrorContains(t, err, `default model "missing" is not priced`)
 }
 
 // TestTableRequiresBTCUSD checks that a table cannot be built without an
