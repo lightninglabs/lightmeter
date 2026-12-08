@@ -375,7 +375,9 @@ func (t *Table) refresh(ctx context.Context) error {
 // non-empty identifier absent from the table fails closed, per the
 // meterd.RateSource contract: the server's model mismatch guard relies on
 // unknown models failing resolution, otherwise an unpriced upstream model
-// could ride a cheap bundle through the proxy.
+// could ride a cheap bundle through the proxy. Both failures wrap
+// meterd.ErrUnknownModel, so meterd answers them as the client's error
+// (InvalidArgument, a 400 at the proxy) rather than an internal one.
 func (t *Table) ResolveModel(model string) (string, *meterd.ModelConfig,
 	error) {
 
@@ -387,7 +389,8 @@ func (t *Table) ResolveModel(model string) (string, *meterd.ModelConfig,
 			return model, entry.rates, nil
 		}
 
-		return "", nil, fmt.Errorf("unknown model %q", model)
+		return "", nil, fmt.Errorf("%w %q", meterd.ErrUnknownModel,
+			model)
 	}
 
 	if t.cfg.DefaultModel != "" {
@@ -396,8 +399,8 @@ func (t *Table) ResolveModel(model string) (string, *meterd.ModelConfig,
 		}
 	}
 
-	return "", nil, fmt.Errorf("no model named in the request and no " +
-		"default model configured")
+	return "", nil, fmt.Errorf("%w: no model named in the request and "+
+		"no default model configured", meterd.ErrUnknownModel)
 }
 
 // BundleTokens returns the bundle size sold for the given model, falling
