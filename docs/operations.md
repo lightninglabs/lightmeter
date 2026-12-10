@@ -81,6 +81,15 @@ In-flight reservations are deliberately *not* persisted. They bound
 concurrent overdraw within a running process; on restart there are no
 in-flight requests, so an empty reservation table is the correct state.
 
+A reservation whose usage report never arrives is dropped after
+`reservationttl` (30 minutes by default). Set it above the longest request
+the upstream serves: a request still running when its reservation expires no
+longer holds its share of the bundle, and another request can be admitted
+against it. The cost of a longer value is that a reservation whose report was
+lost, after a proxy crash for example, holds its share for that long, and a
+request that does not fit beside it is told to retry later. The default was
+10 minutes before this option existed.
+
 ## Reconciliation
 
 Metering happens at the proxy edge, billing happens at Baseten, and the two

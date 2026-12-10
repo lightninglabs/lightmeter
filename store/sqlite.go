@@ -177,13 +177,9 @@ type ReconRow struct {
 // ReconReport maps a model to its reconciliation row.
 type ReconReport map[string]*ReconRow
 
-// maxReservationAge bounds how long an authorization reservation is held
-// before it expires on its own. The pricesrpc proto does not correlate a
-// usage report with the authorization that preceded it, so the release on
-// debit is approximate; without an age bound, the residue of mismatched
-// estimates accumulates until a paid bundle reads as exhausted. No real
-// inference request outlives this bound.
-const maxReservationAge = 10 * time.Minute
+// DefaultReservationTTL is how long an authorization reservation is held
+// when StoreConfig names no other bound. It matches meterd's own default.
+const DefaultReservationTTL = 30 * time.Minute
 
 // reservation is one authorization's estimated token cost, held until the
 // matching usage report releases it or it ages out.
@@ -212,6 +208,17 @@ type StoreConfig struct {
 	// kept before the periodic sweep prunes them. The bundles table is
 	// never pruned. A non-positive value keeps events forever.
 	Retention time.Duration
+
+	// ReservationTTL bounds how long an authorization reservation is held
+	// before it expires on its own. The pricesrpc proto does not
+	// correlate a usage report with the authorization that preceded it,
+	// so the release on debit is approximate; without an age bound, the
+	// residue of mismatched estimates accumulates until a paid bundle
+	// reads as exhausted. It must outlast the longest request the
+	// upstream serves: a request still running when its reservation
+	// expires no longer holds its share of the balance. A non-positive
+	// value uses DefaultReservationTTL.
+	ReservationTTL time.Duration
 }
 
 // SQLiteStore keeps bundle balances, the usage ledger and provider billing
@@ -321,8 +328,17 @@ func (s *SQLiteStore) Close() error {
 	return rErr
 }
 
+// reservationTTL returns how long a reservation is held.
+func (s *SQLiteStore) reservationTTL() time.Duration {
+	if s.cfg.ReservationTTL > 0 {
+		return s.cfg.ReservationTTL
+	}
+
+	return DefaultReservationTTL
+}
+
 // reservedLocked returns the token's total live reservation, dropping any
-// entries older than maxReservationAge on the way. The caller must hold
+// entries older than the reservation TTL on the way. The caller must hold
 // the mutex.
 func (s *SQLiteStore) reservedLocked(tokenID string) int64 {
 	entries := s.reserved[tokenID]
@@ -330,7 +346,7 @@ func (s *SQLiteStore) reservedLocked(tokenID string) int64 {
 		return 0
 	}
 
-	cutoff := time.Now().Add(-maxReservationAge)
+	cutoff := time.Now().Add(-s.reservationTTL())
 
 	var (
 		live  []reservation
@@ -518,7 +534,7 @@ func (s *SQLiteStore) Authorize(tokenID string,
 }
 
 // ReservationsExpire reports that reservations whose usage report never
-// arrives are dropped after maxReservationAge, so meterd may tell a buyer
+// arrives are dropped after the reservation TTL, so meterd may tell a buyer
 // whose funded bundle is fully reserved to retry later.
 func (s *SQLiteStore) ReservationsExpire() bool {
 	return true
@@ -563,11 +579,12 @@ func (s *SQLiteStore) getLocked(tokenID string) (meterd.Bundle, error) {
 }
 
 // Debit subtracts the actual tokens consumed from the token's balance,
-// clamping at zero, releases the given reservation estimate taken at
-// authorization time, and appends the consumption to the durable usage
-// ledger the reconciliation report reads from. The balance update and the
-// ledger append commit atomically, so a crash cannot debit money without
-// its ledger row.
+// releases the given reservation estimate taken at authorization time, and
+// appends the consumption to the durable usage ledger the reconciliation
+// report reads from. A debit larger than the balance leaves it negative
+// rather than at zero, so an overrun is kept on record. A negative balance
+// admits nothing more. The balance update and the ledger append commit
+// atomically, so a crash cannot debit money without its ledger row.
 func (s *SQLiteStore) Debit(tokenID string, tokens,
 	releaseEstimate int64) (meterd.Bundle, bool, error) {
 
@@ -660,7 +677,7 @@ func (s *SQLiteStore) debit(tokenID string, tokens, releaseEstimate int64,
 
 	res, err := tx.Exec(`
 		UPDATE bundles
-		SET remaining_tokens = MAX(0, remaining_tokens - ?)
+		SET remaining_tokens = remaining_tokens - ?
 		WHERE token_id = ?`,
 		tokens, tokenID,
 	)
