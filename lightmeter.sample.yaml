@@ -27,6 +27,12 @@ estimatedtokens: 4096
 # BTC-USD rate.
 refreshinterval: 15m
 
+# How long a request's reservation is held when its usage report never
+# arrives. It must outlast the longest request the upstream serves: a
+# request still running when its reservation expires no longer holds its
+# share of the bundle. The value needs a unit and is at least 1m.
+reservationttl: 30m
+
 # Days to retain usage and provider billing events for reconciliation.
 # Zero keeps them forever.
 retentiondays: 90

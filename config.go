@@ -42,6 +42,15 @@ const (
 	// mounted on.
 	DefaultWebhookPath = "/webhooks/baseten"
 
+	// DefaultReservationTTL is how long a request's reservation is held
+	// before it is presumed leaked and dropped.
+	DefaultReservationTTL = 30 * time.Minute
+
+	// MinReservationTTL is the shortest reservation TTL accepted. Under
+	// it the reservation of an ordinary request would expire while the
+	// request still runs.
+	MinReservationTTL = time.Minute
+
 	// DefaultRetentionDays is how many days of usage and provider
 	// billing events are retained by default.
 	DefaultRetentionDays = 90
@@ -185,6 +194,11 @@ type Config struct {
 	// retained before it is reaped.
 	UnauthorizedBundleTTL time.Duration `yaml:"unauthorizedbundlettl" long:"unauthorizedbundlettl" description:"How long a never-authorized bundle is retained"`
 
+	// ReservationTTL is how long an authorization reservation is held
+	// before it is presumed leaked and dropped. It must outlast the
+	// longest request the upstream serves.
+	ReservationTTL time.Duration `yaml:"reservationttl" long:"reservationttl" description:"How long a request's reservation is held before it is presumed leaked and dropped. Must outlast the longest request"`
+
 	// RetentionDays bounds how long usage and provider billing events
 	// are kept before the periodic sweep prunes them. Zero keeps them
 	// forever.
@@ -215,6 +229,7 @@ func NewConfig() *Config {
 		EstimatedTokens:        DefaultEstimatedTokens,
 		MaxUnauthorizedBundles: DefaultMaxUnauthorizedBundles,
 		RefreshInterval:        DefaultRefreshInterval,
+		ReservationTTL:         DefaultReservationTTL,
 		RetentionDays:          DefaultRetentionDays,
 		Baseten: BasetenConfig{
 			BaseURL: DefaultBasetenBaseURL,
@@ -347,6 +362,11 @@ func (c *Config) validate() error {
 	if c.RefreshInterval > 0 && c.RefreshInterval < time.Minute {
 		return fmt.Errorf("refreshinterval must be at least 1m, "+
 			"got %v", c.RefreshInterval)
+	}
+
+	if c.ReservationTTL < MinReservationTTL {
+		return fmt.Errorf("reservationttl must be at least %v, got %v",
+			MinReservationTTL, c.ReservationTTL)
 	}
 
 	if c.RetentionDays < 0 {

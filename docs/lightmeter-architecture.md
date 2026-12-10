@@ -297,7 +297,7 @@ mutex. It is not persisted, so a restart drops every in-flight reservation by
 design. `pricesrpc` does not correlate a usage report with the authorization
 that preceded it by anything but the echoed `ReservedEstimate`, so
 `releaseLocked` releases up to that amount from the oldest entries first.
-Entries older than `maxReservationAge` (10 minutes) are discarded in
+Entries older than `reservationttl` (30 minutes by default) are discarded in
 `reservedLocked`, which is also called for every token by `ExpireStale`.
 `Debit` releases before it opens the transaction, so a failed transaction
 still releases the reservation.

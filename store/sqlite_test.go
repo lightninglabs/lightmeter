@@ -184,13 +184,65 @@ func TestReservationExpiry(t *testing.T) {
 	// balance again.
 	s.mtx.Lock()
 	s.reserved["token"][0].at = time.Now().Add(
-		-maxReservationAge - time.Minute,
+		-DefaultReservationTTL - time.Minute,
 	)
 	s.mtx.Unlock()
 
 	auth, _, err = s.Authorize("token", 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1000, auth.Available)
+}
+
+// TestReservationTTL checks that a reservation is held for the configured
+// time, and for the default when none is configured.
+func TestReservationTTL(t *testing.T) {
+	// held reports whether a reservation of the given age still counts,
+	// on a bundle of its own.
+	held := func(s *SQLiteStore, age time.Duration) bool {
+		t.Helper()
+
+		tokenID := age.String()
+		_, err := s.Book(tokenID, "glm", 1000, 1500)
+		require.NoError(t, err)
+
+		auth, _, err := s.Authorize(tokenID, 900)
+		require.NoError(t, err)
+		require.True(t, auth.Admitted)
+
+		s.mtx.Lock()
+		last := len(s.reserved[tokenID]) - 1
+		s.reserved[tokenID][last].at = time.Now().Add(-age)
+		s.mtx.Unlock()
+
+		auth, _, err = s.Authorize(tokenID, 0)
+		require.NoError(t, err)
+
+		return auth.Available == 100
+	}
+
+	// The default outlasts a request of 20 minutes.
+	require.Equal(t, 30*time.Minute, DefaultReservationTTL)
+	s := newTestStore(t)
+	require.True(t, held(s, 20*time.Minute))
+
+	// A configured bound replaces it, in both directions.
+	short, err := NewSQLiteStore(StoreConfig{
+		Path:           filepath.Join(t.TempDir(), "short.db"),
+		ReservationTTL: 5 * time.Minute,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, short.Close()) })
+	require.True(t, held(short, 4*time.Minute))
+	require.False(t, held(short, 6*time.Minute))
+
+	long, err := NewSQLiteStore(StoreConfig{
+		Path:           filepath.Join(t.TempDir(), "long.db"),
+		ReservationTTL: 2 * time.Hour,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, long.Close()) })
+	require.True(t, held(long, 90*time.Minute))
+	require.False(t, held(long, 121*time.Minute))
 }
 
 // TestPersistence checks that balances survive a store reopen while
@@ -431,7 +483,7 @@ func TestLateReleaseKeepsOtherReservations(t *testing.T) {
 	require.NoError(t, err)
 	s.mtx.Lock()
 	s.reserved["token"][0].at = time.Now().Add(
-		-maxReservationAge - time.Minute,
+		-DefaultReservationTTL - time.Minute,
 	)
 	s.mtx.Unlock()
 	_, _, err = s.Authorize("token", 0)
