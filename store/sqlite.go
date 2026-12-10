@@ -563,11 +563,12 @@ func (s *SQLiteStore) getLocked(tokenID string) (meterd.Bundle, error) {
 }
 
 // Debit subtracts the actual tokens consumed from the token's balance,
-// clamping at zero, releases the given reservation estimate taken at
-// authorization time, and appends the consumption to the durable usage
-// ledger the reconciliation report reads from. The balance update and the
-// ledger append commit atomically, so a crash cannot debit money without
-// its ledger row.
+// releases the given reservation estimate taken at authorization time, and
+// appends the consumption to the durable usage ledger the reconciliation
+// report reads from. A debit larger than the balance leaves it negative
+// rather than at zero, so an overrun is kept on record. A negative balance
+// admits nothing more. The balance update and the ledger append commit
+// atomically, so a crash cannot debit money without its ledger row.
 func (s *SQLiteStore) Debit(tokenID string, tokens,
 	releaseEstimate int64) (meterd.Bundle, bool, error) {
 
@@ -660,7 +661,7 @@ func (s *SQLiteStore) debit(tokenID string, tokens, releaseEstimate int64,
 
 	res, err := tx.Exec(`
 		UPDATE bundles
-		SET remaining_tokens = MAX(0, remaining_tokens - ?)
+		SET remaining_tokens = remaining_tokens - ?
 		WHERE token_id = ?`,
 		tokens, tokenID,
 	)

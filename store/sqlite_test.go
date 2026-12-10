@@ -60,21 +60,42 @@ func TestBookAuthorizeDebit(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, b.Authorized)
 
-	// Debits clamp at zero.
 	after, found, err := s.Debit("token1", 600, 0)
 	require.NoError(t, err)
 	require.True(t, found)
 	require.EqualValues(t, 400, after.RemainingTokens)
 
+	// A debit larger than the balance leaves it negative, so the overrun
+	// stays on record, in the bundle and in the ledger row.
 	after, found, err = s.Debit("token1", 600, 0)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.EqualValues(t, 0, after.RemainingTokens)
+	require.EqualValues(t, -200, after.RemainingTokens)
 
+	b, ok = s.Get("token1")
+	require.True(t, ok)
+	require.EqualValues(t, -200, b.RemainingTokens)
+
+	var ledger int64
+	require.NoError(t, s.db.QueryRow(`
+		SELECT remaining_tokens FROM usage_events
+		WHERE token_id = ? ORDER BY id DESC LIMIT 1`, "token1",
+	).Scan(&ledger))
+	require.EqualValues(t, -200, ledger)
+
+	// An overrun bundle admits nothing more, also with no other request
+	// in flight.
 	auth, found, err = s.Authorize("token1", 0)
 	require.NoError(t, err)
 	require.True(t, found)
-	require.EqualValues(t, 0, auth.Available)
+	require.False(t, auth.Admitted)
+	require.EqualValues(t, -200, auth.Remaining)
+	require.EqualValues(t, -200, auth.Available)
+
+	// It survives a further debit without wrapping back.
+	after, _, err = s.Debit("token1", 50, 0)
+	require.NoError(t, err)
+	require.EqualValues(t, -250, after.RemainingTokens)
 }
 
 // TestReservations checks that authorization reservations bound concurrent
