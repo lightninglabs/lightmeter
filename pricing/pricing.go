@@ -281,6 +281,13 @@ func (t *Table) refresh(ctx context.Context) error {
 
 	entries := make(map[string]*modelEntry, len(usd))
 	for name, m := range usd {
+		// Every model needs a price in both directions: a zero rate
+		// would quote that direction as free.
+		if !(m.InputUSDPerMTok > 0 && m.OutputUSDPerMTok > 0) {
+			return fmt.Errorf("model %s: input and output USD "+
+				"rates must both be positive", name)
+		}
+
 		bundleTokens := t.cfg.BundleTokens
 		if m.BundleTokens > 0 {
 			bundleTokens = m.BundleTokens
