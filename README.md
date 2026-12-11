@@ -145,6 +145,7 @@ pricing:
 
 ```
 INFO Rate table refreshed models=1 btc_usd=100000
+INFO Model priced model=zai-org/GLM-4.7 input_msat_per_ktok=750 output_msat_per_ktok=2750 bundle_tokens=1000000 bundle_sats=1750
 [INF] METR: Prices server listening on 127.0.0.1:10020
 INFO lightmeter running listen=127.0.0.1:10020 db=lightmeter.db
 ```

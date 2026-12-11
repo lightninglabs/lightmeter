@@ -55,6 +55,9 @@ exposure.
   ellemouton/lndclient); replaces do not apply transitively.
 - A failed table refresh keeps the previous snapshot; only the initial
   refresh (at `NewTable`) is fatal.
+- Every priced model has a positive input and output USD rate; the
+  config refuses a model without both, and the config file is decoded
+  strictly (unknown keys are errors).
 - Configured models are authoritative; `/v1/models` discovery only adds
   models at `pricing.defaultusd` rates, never overrides config.
 - Webhook payloads are stored verbatim (`provider_events.raw`); parsing is

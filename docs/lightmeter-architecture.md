@@ -356,7 +356,11 @@ infinities, non-positive inputs and results at or beyond `math.MaxInt64`;
 overflow guard uses `maxMsatPrice = 1 << 60`, mirroring the same constant in
 `meterd`. `Config.validate` additionally bounds a configured margin at
 `maxMarginPercent` = 10,000 and a configured USD rate at `maxUSDPerMTok` =
-1,000,000.
+1,000,000, and requires a positive input and output rate on every model and
+on `defaultusd`. `refresh` checks the same rule for every model it prices.
+`LoadConfig` decodes the file with `yaml.Strict()`, so an unknown key is an
+error. After the initial snapshot `NewTable` logs each model's rates and
+bundle price (`Model priced`).
 
 `ResolveModel` returns the table entry for a non-empty identifier or an error;
 only an empty identifier falls back to `DefaultModel`. `BundleTokens(model)`
