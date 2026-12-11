@@ -30,10 +30,12 @@ flowchart LR
 
     subgraph LM["lightmeterd process"]
         D["Daemon (lightmeter.go)"]
+        subgraph RS["rpcServer (rpcserver.go)"]
+            GRPC["gRPC listener<br/>plaintext, TLS or mutual TLS"]
+            JAN["janitor goroutine"]
+        end
         subgraph MD["meterd.Server (aperture/meterd)"]
             RPC["pricesrpc handlers<br/>GetPrice, ChallengeMinted,<br/>AuthorizeRequest, ReportUsage"]
-            JAN["janitor goroutine"]
-            FLU["flusher goroutine"]
         end
         subgraph PR["pricing (pricing/)"]
             TBL["Table.refresher goroutine<br/>pricing.Table"]
@@ -48,17 +50,18 @@ flowchart LR
         end
     end
 
-    AP -->|"pricesrpc gRPC"| RPC
+    AP -->|"pricesrpc gRPC"| GRPC
+    GRPC --> RPC
     RPC -->|"ResolveModel, BundleTokens"| TBL
     RPC -->|"Book, Authorize, RecordPayment, Get, DebitUsage"| SQL
     JAN -->|"ExpireStale(ttl)"| SQL
-    FLU -->|"Flush (no-op)"| SQL
     TBL --> BTC
     TBL --> BAS
     BTC -->|"HTTPS GET"| CB
     BAS -->|"HTTPS GET with bearer key"| BT
     BT -->|"signed POST"| WS
     WS -->|"RecordProviderEvent, ReconReport"| SQL
+    D -.->|"constructs and stops"| RS
     D -.->|"constructs and stops"| MD
     D -.->|"constructs and stops"| PR
     D -.->|"constructs and stops"| ST
@@ -73,7 +76,8 @@ table or `meterd.Server`.
 | Component | Owns | Does not own |
 | --- | --- | --- |
 | `Daemon` (`lightmeter.go`) | Construction order, shutdown order, the `slog` logger. | Any business logic. |
-| `meterd.Server` (aperture) | The `pricesrpc` handlers, bundle quote arithmetic (`bundleQuoteSats`), model and `max_tokens` extraction from the request text, usage extraction from the response tail, direction-weighted debit arithmetic, the janitor and flusher goroutines, the gRPC listener. | Prices, bundle sizes, persistence. It reaches both through `RateSource` and `Store`. |
+| `meterd.Server` (aperture) | The `pricesrpc` handlers, bundle quote arithmetic (`bundleQuoteSats`), model and `max_tokens` extraction from the request text, usage extraction from the response tail, direction-weighted debit arithmetic. lightmeter never calls `meterd.Server.Start`, so meterd's own listener, janitor and flusher do not run. | Prices, bundle sizes, persistence. It reaches both through `RateSource` and `Store`. |
+| `rpcServer` (`rpcserver.go`) | The gRPC listener and its transport credentials (plaintext, server TLS, or mutual TLS with `tlsclientcapath`), and the janitor that calls `Store.ExpireStale`. It exists because `meterd.Server.Start` offers server-side TLS only. | Any handler logic: it registers `meterd.Server` as the `pricesrpc.Prices` implementation. |
 | `pricing.Table` (`pricing/pricing.go`) | The msat-per-token snapshot (`entries`), the refresh goroutine, the validation that rejects a bad snapshot, model resolution and per-model bundle size. | Fetching rates (the `BTCUSDSource` and `ModelLister` interfaces), quote arithmetic, any balance. |
 | `pricing.CoinbaseSpot`, `pricing.StaticBTCUSD` (`pricing/btcusd.go`) | One BTC-USD read per call. | Caching or retry; `Table` calls them once per refresh. |
 | `pricing.BasetenClient` (`pricing/baseten.go`) | One `GET /v1/models` per call, returning model IDs. | USD prices. Baseten's listing is used only as a set of names. |
@@ -94,6 +98,7 @@ sequenceDiagram
     participant S as SQLiteStore
     participant T as pricing.Table
     participant MS as meterd.Server
+    participant R as rpcServer
     participant W as webhook.Server
 
     M->>M: LoadConfig(os.Args[1:])
@@ -107,19 +112,21 @@ sequenceDiagram
         D->>S: Close
     end
     D->>MS: meterd.NewServer(mcfg, WithStore(S), WithRateSource(T))
+    D->>R: newRPCServer (load TLS key pair and client CA, register MS)
     alt cfg.Webhook.ListenAddr set
         D->>W: webhook.NewServer(Sink S, Reporter S)
     end
     M->>D: Start
     D->>T: Start (refresher goroutine if RefreshInterval > 0)
-    D->>MS: Start (gRPC Serve, janitor, flusher)
+    D->>R: Start (gRPC Serve, janitor)
     opt webhook configured
         D->>W: Start (ListenAndServe goroutine)
     end
     M->>M: block on SIGINT or SIGTERM
     M->>D: Stop
     D->>W: Stop
-    D->>MS: Stop (GracefulStop, wait, Flush)
+    D->>R: Stop (GracefulStop, wait)
+    D->>MS: Stop (Flush)
     D->>T: Stop
     D->>S: Close
 ```
@@ -497,14 +504,13 @@ the `meterd.Store` interface and `RecordProviderEvent` serialize on
 
 ## Concurrency
 
-`Daemon` starts five long-lived goroutines, plus the per-call goroutines of the
+`Daemon` starts four long-lived goroutines, plus the per-call goroutines of the
 two servers.
 
 | Goroutine | Started by | Touches | Stops on |
 | --- | --- | --- | --- |
-| gRPC `Serve` | `meterd.Server.Start` | Spawns one handler goroutine per RPC; handlers call `Table` (read lock) and `SQLiteStore` (store mutex). | `GracefulStop` in `meterd.Server.Stop`. |
-| `meterd.Server.janitor` | `meterd.Server.Start` | `SQLiteStore.ExpireStale(ttl)` every `janitorInterval` (1 minute). | `quit` channel. |
-| `meterd.Server.flusher` | `meterd.Server.Start` | `SQLiteStore.Flush` every `flushInterval` (5 seconds); a no-op for sqlite. | `quit` channel. |
+| gRPC `Serve` | `rpcServer.Start` | Spawns one handler goroutine per RPC; the `meterd.Server` handlers call `Table` (read lock) and `SQLiteStore` (store mutex). | `GracefulStop` in `rpcServer.Stop`. |
+| `rpcServer.janitor` | `rpcServer.Start` | `SQLiteStore.ExpireStale(ttl)` every minute, meterd's own janitor cadence. | `quit` channel. |
 | `Table.refresher` | `Table.Start`, only when `RefreshInterval > 0` | Calls `refresh` with a 1 minute context; takes `Table.mtx` for write at the swap. | `Table.quit` channel, then `wg.Wait`. |
 | webhook `ListenAndServe` | `webhook.Server.Start` | Spawns one handler goroutine per HTTP request; `handleWebhook` writes via `RecordProviderEvent` (store mutex), `handleRecon` reads via `rdb` (no store mutex). | `srv.Close` in `webhook.Server.Stop`. |
 
@@ -535,15 +541,18 @@ Rules that the table does not show:
 - **A caller-side timeout does not mean the handler did not run.** `Debit` can
   commit after the caller gave up, and the store has no idempotency key for a
   usage report, so a repeated `ReportUsage` debits again.
-- **Shutdown order is webhook, `meterd.Server`, `Table`, then store.**
-  `meterd.Server.Stop` calls `Store.Flush` last, after its workers have exited.
+- **Shutdown order is webhook, `rpcServer`, `meterd.Server`, `Table`, then
+  store.** `meterd.Server.Stop` only calls `Store.Flush` (a no-op for sqlite),
+  since its own workers never started.
 
 ## Boundaries: what lightmeter does not own
 
 - **The aperture proxy.** Lightmeter does not mint macaroons or invoices,
   verify credentials, decide to proxy, capture the response tail, or retry. It
-  answers four questions and trusts the caller completely, which is why
-  `validate` refuses a plaintext gRPC listener on a non-loopback address.
+  answers its pricesrpc calls for any caller that completes the transport
+  handshake, which is why `validate` refuses a non-loopback listener unless
+  mutual TLS (`tlsclientcapath`) checks that caller's certificate.
+  Server-only TLS encrypts the link but does not identify the caller.
 - **The wallet and lnd.** No Lightning dependency exists in this repository.
   Payment is observable only through the first `AuthorizeRequest` for a token,
   and the invoice amount is whatever `ChallengeMinted` reports as `PriceSats`.

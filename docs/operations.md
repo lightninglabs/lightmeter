@@ -50,12 +50,45 @@ lightmeter only ever sees GetPrice. The Baseten API key lives in aperture's
 service headers; lightmeter needs a key only when model discovery is
 enabled (`baseten.apikeypath`).
 
-Keep both listeners on localhost or a private network. The gRPC interface
-trusts its caller (aperture) completely: `ReportUsage` debits balances, so
-the daemon refuses to start with a plaintext gRPC listener on anything but
-loopback (set `tlscertpath`/`tlskeypath` to bind wider). The webhook
+Keep the gRPC listener on loopback, next to aperture. Its calls book
+bundles and move balances, and it has no application-level authentication.
+Server-only TLS (`tlscertpath`/`tlskeypath`) encrypts the link but does not
+identify the caller, so it is only accepted on loopback. The daemon refuses
+to start with a `listenaddr` that is not loopback unless mutual TLS is
+configured: `tlscertpath`, `tlskeypath` and `tlsclientcapath`. Every caller
+must then present a client certificate issued by that CA. The webhook
 listener, when enabled, is the only piece that should ever face the
 internet.
+
+### Running aperture on another host
+
+aperture's `dynamicprice` client can check the server certificate
+(`tlscertpath`) but cannot present a client certificate, so it cannot talk
+to a mutual TLS listener directly. Until it can, use one of these:
+
+- **Co-locate** (recommended): run lightmeter on the aperture host, bound
+  to `127.0.0.1`, with `insecure: true` on the aperture side.
+- **Tunnel**: keep lightmeter on its own loopback and reach it over an
+  authenticated tunnel (SSH port forward, WireGuard) that ends on the
+  lightmeter host.
+- **mTLS sidecar**: bind lightmeter with mutual TLS, and run a TLS client
+  proxy on the aperture host (ghostunnel, stunnel, envoy) that listens on
+  aperture's loopback and presents the client certificate. aperture points
+  `grpcaddress` at the sidecar with `insecure: true`. Like a co-located
+  lightmeter, the sidecar's port is open to every process on that host.
+
+```yaml
+# lightmeter.yaml, mutual TLS off loopback
+listenaddr: "10.0.0.5:10020"
+tlscertpath: "/etc/lightmeter/tls.cert"
+tlskeypath: "/etc/lightmeter/tls.key"
+tlsclientcapath: "/etc/lightmeter/client-ca.pem"
+```
+
+Issue the client certificate from a CA kept for this link only, not a
+public CA: every certificate that chains to `tlsclientcapath` is accepted
+as aperture. The client certificate needs the `clientAuth` extended key
+usage, and the client must send any intermediate certificates with it.
 
 For the buyer side of a full regtest rehearsal (funded wallet, Pi with the
 pi-402 extension, this stack fronting a fake model), see pi-402's

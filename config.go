@@ -161,6 +161,12 @@ type Config struct {
 	// certificate.
 	TLSKeyPath string `yaml:"tlskeypath" long:"tlskeypath" description:"Path to the TLS key to serve with"`
 
+	// TLSClientCAPath is the path to a PEM bundle of the CAs client
+	// certificates must chain to. Setting it turns on mutual TLS: a
+	// caller without a valid client certificate cannot complete the
+	// handshake. Required for any listener that is not loopback.
+	TLSClientCAPath string `yaml:"tlsclientcapath" long:"tlsclientcapath" description:"Path to a PEM CA bundle client certificates must chain to; turns on mutual TLS, required off loopback"`
+
 	// DBPath is the path to the sqlite database bundle balances and the
 	// usage ledger are stored in.
 	DBPath string `yaml:"dbpath" long:"dbpath" description:"Path to the sqlite database"`
@@ -306,14 +312,18 @@ func (c *Config) validate() error {
 			"together")
 	}
 
-	// The gRPC interface carries unauthenticated money-affecting calls
-	// (ReportUsage debits balances), so serving it in plaintext is only
-	// acceptable on loopback where aperture is co-located.
-	if c.TLSCertPath == "" && !isLoopbackAddr(c.ListenAddr) {
-		return fmt.Errorf("listenaddr %s is not loopback: plaintext "+
-			"gRPC exposes unauthenticated metering calls, set "+
-			"tlscertpath/tlskeypath or bind to 127.0.0.1",
-			c.ListenAddr)
+	if c.TLSClientCAPath != "" && c.TLSCertPath == "" {
+		return fmt.Errorf("tlsclientcapath requires tlscertpath " +
+			"and tlskeypath")
+	}
+
+	// The gRPC calls move balances and only mutual TLS identifies the
+	// caller: server-only TLS encrypts the link but accepts any peer.
+	// Off loopback the listener therefore needs a client CA.
+	if !isLoopbackAddr(c.ListenAddr) && c.TLSClientCAPath == "" {
+		return fmt.Errorf("listenaddr %s is not loopback: set "+
+			"tlscertpath, tlskeypath and tlsclientcapath for "+
+			"mutual TLS, or bind to 127.0.0.1", c.ListenAddr)
 	}
 
 	finite := func(name string, v float64) error {
