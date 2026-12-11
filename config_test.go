@@ -1,6 +1,8 @@
 package lightmeter
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -157,4 +159,104 @@ func TestModelUSDCopiesEveryPrice(t *testing.T) {
 	require.Equal(t, m.CachedInputUSDPerMTok, got.CachedInputUSDPerMTok)
 	require.Equal(t, m.BundleTokens, got.BundleTokens)
 	require.Equal(t, m.BundleSats, got.BundleSats)
+}
+
+// writeConfig writes body to a config file in a temporary directory and
+// returns its path.
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "lightmeter.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	return path
+}
+
+// baseYAML is a minimal config file that loads, for the decoding cases to
+// extend.
+const baseYAML = `
+dbpath: "/tmp/test.db"
+defaultmodel: "glm"
+models:
+  "glm":
+    inputusdpermtok: 0.55
+    outputusdpermtok: 2.15
+`
+
+// TestLoadConfigUnknownKey checks that a key the config does not know is
+// refused at every level, instead of being dropped and leaving the
+// setting at its default.
+func TestLoadConfigUnknownKey(t *testing.T) {
+	// The base file loads, so each failure below is the misspelt key.
+	_, err := LoadConfig([]string{"--config", writeConfig(t, baseYAML)})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name string
+		body string
+		key  string
+	}{{
+		name: "top level",
+		body: baseYAML + "bundletoken: 500000\n",
+		key:  "bundletoken",
+	}, {
+		name: "model entry",
+		body: baseYAML + "    inputusdpermtoken: 1\n",
+		key:  "inputusdpermtoken",
+	}, {
+		name: "pricing",
+		body: baseYAML + "pricing:\n  margin: 25\n",
+		key:  "margin",
+	}, {
+		name: "pricing defaultusd",
+		body: baseYAML + "pricing:\n  defaultusd:\n" +
+			"    inputusdpermtok: 1\n" +
+			"    outputusdpermtok: 2\n" +
+			"    outputusdpermtoken: 3\n",
+		key: "outputusdpermtoken",
+	}, {
+		name: "number as a key",
+		body: baseYAML + "pricing:\n  marginpercent: 25\n  1: x\n",
+		key:  "1 at line",
+	}, {
+		name: "bool as a key",
+		body: baseYAML + "webhook:\n  true: x\n",
+		key:  "true at line",
+	}, {
+		name: "null as a key",
+		body: baseYAML + "~: x\n",
+		key:  "null at line",
+	}, {
+		name: "second document",
+		body: baseYAML + "---\nbundletoken: 1\n",
+		key:  "2 YAML documents",
+	}, {
+		name: "pricing btcusd",
+		body: baseYAML + "pricing:\n  btcusd:\n    static: 1\n",
+		key:  "static",
+	}, {
+		name: "webhook",
+		body: baseYAML + "webhook:\n  secrets: s\n",
+		key:  "secrets",
+	}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeConfig(t, c.body)
+			_, err := LoadConfig([]string{"--config", path})
+			require.ErrorContains(t, err, c.key)
+		})
+	}
+}
+
+// TestLoadConfigSample checks that the shipped sample config loads, and
+// that command line flags still override it.
+func TestLoadConfigSample(t *testing.T) {
+	cfg, err := LoadConfig([]string{
+		"--config", "lightmeter.sample.yaml",
+		"--dbpath", "/tmp/override.db",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/tmp/override.db", cfg.DBPath)
+	require.Equal(t, 25.0, cfg.Pricing.MarginPercent)
+	require.Contains(t, cfg.Models, "zai-org/GLM-4.7")
 }
