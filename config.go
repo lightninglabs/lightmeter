@@ -381,8 +381,15 @@ func (c *Config) validate() error {
 		if err != nil {
 			return err
 		}
-		// With no input price the cache price has nothing to discount
-		// from, so any positive value is an error rather than a no-op.
+		// Every model needs a price in both directions. A missing key
+		// decodes as zero, so this also catches an entry that sets
+		// neither rate.
+		if m.InputUSDPerMTok <= 0 || m.OutputUSDPerMTok <= 0 {
+			return fmt.Errorf("model %s: inputusdpermtok and "+
+				"outputusdpermtok must both be set and "+
+				"positive, got %v and %v", name,
+				m.InputUSDPerMTok, m.OutputUSDPerMTok)
+		}
 		if m.CachedInputUSDPerMTok < 0 ||
 			m.CachedInputUSDPerMTok > m.InputUSDPerMTok {
 
@@ -393,21 +400,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("model %s: bundlesats must not be "+
 				"negative", name)
 		}
-		if m.BundleSats > 0 {
-			if m.BundleTokens > 0 {
-				return fmt.Errorf("model %s: bundlesats and "+
-					"bundletokens are exclusive; set one",
-					name)
-			}
-			if m.InputUSDPerMTok <= 0 && m.OutputUSDPerMTok <= 0 {
-				return fmt.Errorf("model %s: bundlesats needs "+
-					"a positive input or output USD rate",
-					name)
-			}
-		}
-		if m.InputUSDPerMTok < 0 || m.OutputUSDPerMTok < 0 {
-			return fmt.Errorf("model %s has negative USD rates",
-				name)
+		if m.BundleSats > 0 && m.BundleTokens > 0 {
+			return fmt.Errorf("model %s: bundlesats and "+
+				"bundletokens are exclusive; set one", name)
 		}
 		if m.InputUSDPerMTok > maxUSDPerMTok ||
 			m.OutputUSDPerMTok > maxUSDPerMTok {
