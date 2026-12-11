@@ -191,6 +191,39 @@ func TestTableRejectsUnusableRates(t *testing.T) {
 	require.Contains(t, err.Error(), "overflows")
 }
 
+// TestTableRequiresBothRates checks that a model with a zero or negative
+// input or output rate fails the snapshot, whether it is configured or
+// priced through the discovery defaults.
+func TestTableRequiresBothRates(t *testing.T) {
+	for _, r := range [][2]float64{{0, 0}, {0, 2}, {1, 0}, {-1, 2}} {
+		cfg := testTableConfig(nil)
+		cfg.Models["glm"].InputUSDPerMTok = r[0]
+		cfg.Models["glm"].OutputUSDPerMTok = r[1]
+		_, err := NewTable(context.Background(), cfg)
+		require.ErrorContains(t, err, "must both be positive")
+
+		lister := &fakeLister{models: []string{"glm", "new-model"}}
+		cfg = testTableConfig(lister)
+		cfg.DefaultUSD.InputUSDPerMTok = r[0]
+		cfg.DefaultUSD.OutputUSDPerMTok = r[1]
+		_, err = NewTable(context.Background(), cfg)
+		require.ErrorContains(t, err, "new-model")
+	}
+}
+
+// TestTableDiscoveredWithoutDefaults checks that a discovered model with
+// no configured rates and no discovery defaults is not priced at all.
+func TestTableDiscoveredWithoutDefaults(t *testing.T) {
+	lister := &fakeLister{models: []string{"glm", "new-model"}}
+	cfg := testTableConfig(lister)
+	cfg.DefaultUSD = nil
+	table, err := NewTable(context.Background(), cfg)
+	require.NoError(t, err)
+
+	_, _, err = table.ResolveModel("new-model")
+	require.ErrorContains(t, err, "unknown model")
+}
+
 // TestTableKeepsVanishedModels checks that a model that disappears from
 // the upstream listing keeps its last-known entry, so outstanding paid
 // bundles booked against it still resolve.
