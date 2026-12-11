@@ -43,9 +43,10 @@ drawn down always matches the msat value served.
 ## Where each input comes from
 
 **USD prices.** The `models` map in the config is authoritative: each entry
-carries `inputusdpermtok` and `outputusdpermtok` (copy them from Baseten's
-price list). Entries survive refreshes and are never overridden by
-discovery.
+has `inputusdpermtok` and `outputusdpermtok` (copy them from Baseten's
+price list). Both are required and must be positive, here and in
+`pricing.defaultusd`; the daemon refuses to start otherwise. Entries
+survive refreshes and are never overridden by discovery.
 
 **Discovered models.** With a Baseten API key configured, the table
 periodically fetches `/v1/models` and adds any model missing from the
