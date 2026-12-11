@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/goccy/go-yaml"
+	"github.com/goccy/go-yaml/ast"
+	yamlparser "github.com/goccy/go-yaml/parser"
 	flags "github.com/jessevdk/go-flags"
 )
 
@@ -244,7 +246,15 @@ func LoadConfig(args []string) (*Config, error) {
 				"%s: %w", cfg.ConfigFile, err)
 		}
 
-		if err := yaml.Unmarshal(b, cfg); err != nil {
+		// Strict decoding refuses keys the config does not know, so a
+		// misspelt setting fails loudly instead of leaving its default.
+		// It only sees string keys, so the file is checked for other
+		// keys first.
+		err = checkConfigKeys(b)
+		if err == nil {
+			err = yaml.UnmarshalWithOptions(b, cfg, yaml.Strict())
+		}
+		if err != nil {
 			return nil, fmt.Errorf("unable to parse config file "+
 				"%s: %w", cfg.ConfigFile, err)
 		}
@@ -371,8 +381,15 @@ func (c *Config) validate() error {
 		if err != nil {
 			return err
 		}
-		// With no input price the cache price has nothing to discount
-		// from, so any positive value is an error rather than a no-op.
+		// Every model needs a price in both directions. A missing key
+		// decodes as zero, so this also catches an entry that sets
+		// neither rate.
+		if m.InputUSDPerMTok <= 0 || m.OutputUSDPerMTok <= 0 {
+			return fmt.Errorf("model %s: inputusdpermtok and "+
+				"outputusdpermtok must both be set and "+
+				"positive, got %v and %v", name,
+				m.InputUSDPerMTok, m.OutputUSDPerMTok)
+		}
 		if m.CachedInputUSDPerMTok < 0 ||
 			m.CachedInputUSDPerMTok > m.InputUSDPerMTok {
 
@@ -383,21 +400,9 @@ func (c *Config) validate() error {
 			return fmt.Errorf("model %s: bundlesats must not be "+
 				"negative", name)
 		}
-		if m.BundleSats > 0 {
-			if m.BundleTokens > 0 {
-				return fmt.Errorf("model %s: bundlesats and "+
-					"bundletokens are exclusive; set one",
-					name)
-			}
-			if m.InputUSDPerMTok <= 0 && m.OutputUSDPerMTok <= 0 {
-				return fmt.Errorf("model %s: bundlesats needs "+
-					"a positive input or output USD rate",
-					name)
-			}
-		}
-		if m.InputUSDPerMTok < 0 || m.OutputUSDPerMTok < 0 {
-			return fmt.Errorf("model %s has negative USD rates",
-				name)
+		if m.BundleSats > 0 && m.BundleTokens > 0 {
+			return fmt.Errorf("model %s: bundlesats and "+
+				"bundletokens are exclusive; set one", name)
 		}
 		if m.InputUSDPerMTok > maxUSDPerMTok ||
 			m.OutputUSDPerMTok > maxUSDPerMTok {
@@ -485,4 +490,54 @@ func isLoopbackAddr(addr string) bool {
 	ip := net.ParseIP(host)
 
 	return ip != nil && ip.IsLoopback()
+}
+
+// keyChecker walks a parsed config file and records the first mapping key
+// that is neither a string nor a merge key.
+type keyChecker struct {
+	err error
+}
+
+// Visit implements ast.Visitor.
+func (c *keyChecker) Visit(node ast.Node) ast.Visitor {
+	if c.err != nil {
+		return nil
+	}
+
+	mapping, ok := node.(*ast.MappingValueNode)
+	if !ok {
+		return c
+	}
+
+	switch mapping.Key.(type) {
+	case *ast.StringNode, *ast.MergeKeyNode:
+		return c
+
+	default:
+		c.err = fmt.Errorf("config key %s at line %d is not a name",
+			mapping.Key.String(), mapping.Key.GetToken().Position.Line)
+
+		return nil
+	}
+}
+
+// checkConfigKeys refuses a config file that has more than one document or
+// a mapping key that is not a string. The decoder drops a mapping with such a
+// key without an error, so every setting in it would keep its default.
+func checkConfigKeys(b []byte) error {
+	file, err := yamlparser.ParseBytes(b, 0)
+	if err != nil {
+		return err
+	}
+	if len(file.Docs) > 1 {
+		return fmt.Errorf("config file has %d YAML documents, want one",
+			len(file.Docs))
+	}
+
+	checker := &keyChecker{}
+	for _, doc := range file.Docs {
+		ast.Walk(checker, doc)
+	}
+
+	return checker.err
 }

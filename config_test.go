@@ -1,6 +1,8 @@
 package lightmeter
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -92,26 +94,73 @@ func TestValidateDiscoveryDefaultModel(t *testing.T) {
 	require.Error(t, cfg.validate())
 }
 
-// TestValidateCachedPriceNeedsInput checks that a cached-input price is
-// rejected when there is no input price to discount, instead of being
-// accepted and doing nothing.
-func TestValidateCachedPriceNeedsInput(t *testing.T) {
+// TestValidateCachedPriceBounds checks that a cached-input price may not
+// exceed the input price it discounts.
+func TestValidateCachedPriceBounds(t *testing.T) {
 	cfg := validConfig()
-	cfg.Models["glm"].InputUSDPerMTok = 0
-	cfg.Models["glm"].CachedInputUSDPerMTok = 0.5
+	cfg.Models["glm"].CachedInputUSDPerMTok = 0.56
 	require.ErrorContains(t, cfg.validate(), "cachedinputusdpermtok")
+
+	cfg.Models["glm"].CachedInputUSDPerMTok = 0.55
+	require.NoError(t, cfg.validate())
 }
 
-// TestValidateBundleSats checks the sats-priced bundle rules: it needs a
-// rate to size from, and it cannot be combined with a token size.
+// TestValidateModelNeedsBothRates checks that every model, configured or
+// discovered through pricing.defaultusd, needs a positive input and output
+// rate. A missing key decodes as zero, so an empty entry is refused too.
+func TestValidateModelNeedsBothRates(t *testing.T) {
+	cases := []struct {
+		name    string
+		in, out float64
+	}{
+		{name: "empty", in: 0, out: 0},
+		{name: "no input", in: 0, out: 2.15},
+		{name: "no output", in: 0.55, out: 0},
+		{name: "negative input", in: -0.55, out: 2.15},
+		{name: "negative output", in: 0.55, out: -2.15},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			m := &ModelPricing{
+				InputUSDPerMTok:  c.in,
+				OutputUSDPerMTok: c.out,
+			}
+
+			cfg := validConfig()
+			cfg.Models["glm"] = m
+			require.ErrorContains(t, cfg.validate(), "positive")
+
+			// A sats-priced bundle needs both rates as well.
+			cfg.Models["glm"].BundleSats = 1000
+			require.ErrorContains(t, cfg.validate(), "positive")
+
+			cfg = validConfig()
+			cfg.Pricing.DefaultUSD = &ModelPricing{
+				InputUSDPerMTok:  c.in,
+				OutputUSDPerMTok: c.out,
+			}
+			require.ErrorContains(t, cfg.validate(), "positive")
+		})
+	}
+}
+
+// TestLoadConfigEmptyModel checks that a model entry or a defaultusd block
+// that sets no rates is refused when the file loads.
+func TestLoadConfigEmptyModel(t *testing.T) {
+	for _, body := range []string{
+		baseYAML + `  "free": {}` + "\n",
+		baseYAML + "pricing:\n  defaultusd: {}\n",
+	} {
+		path := writeConfig(t, body)
+		_, err := LoadConfig([]string{"--config", path})
+		require.ErrorContains(t, err, "must both be set and positive")
+	}
+}
+
+// TestValidateBundleSats checks the sats-priced bundle rules: it cannot be
+// combined with a token size.
 func TestValidateBundleSats(t *testing.T) {
 	cfg := validConfig()
-	cfg.Models["glm"].BundleSats = 1000
-	cfg.Models["glm"].InputUSDPerMTok = 0
-	cfg.Models["glm"].OutputUSDPerMTok = 0
-	require.ErrorContains(t, cfg.validate(), "positive input or output")
-
-	cfg = validConfig()
 	cfg.Models["glm"].BundleSats = 1000
 	cfg.Models["glm"].BundleTokens = 500_000
 	require.ErrorContains(t, cfg.validate(), "exclusive")
@@ -157,4 +206,104 @@ func TestModelUSDCopiesEveryPrice(t *testing.T) {
 	require.Equal(t, m.CachedInputUSDPerMTok, got.CachedInputUSDPerMTok)
 	require.Equal(t, m.BundleTokens, got.BundleTokens)
 	require.Equal(t, m.BundleSats, got.BundleSats)
+}
+
+// writeConfig writes body to a config file in a temporary directory and
+// returns its path.
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), "lightmeter.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	return path
+}
+
+// baseYAML is a minimal config file that loads, for the decoding cases to
+// extend.
+const baseYAML = `
+dbpath: "/tmp/test.db"
+defaultmodel: "glm"
+models:
+  "glm":
+    inputusdpermtok: 0.55
+    outputusdpermtok: 2.15
+`
+
+// TestLoadConfigUnknownKey checks that a key the config does not know is
+// refused at every level, instead of being dropped and leaving the
+// setting at its default.
+func TestLoadConfigUnknownKey(t *testing.T) {
+	// The base file loads, so each failure below is the misspelt key.
+	_, err := LoadConfig([]string{"--config", writeConfig(t, baseYAML)})
+	require.NoError(t, err)
+
+	cases := []struct {
+		name string
+		body string
+		key  string
+	}{{
+		name: "top level",
+		body: baseYAML + "bundletoken: 500000\n",
+		key:  "bundletoken",
+	}, {
+		name: "model entry",
+		body: baseYAML + "    inputusdpermtoken: 1\n",
+		key:  "inputusdpermtoken",
+	}, {
+		name: "pricing",
+		body: baseYAML + "pricing:\n  margin: 25\n",
+		key:  "margin",
+	}, {
+		name: "pricing defaultusd",
+		body: baseYAML + "pricing:\n  defaultusd:\n" +
+			"    inputusdpermtok: 1\n" +
+			"    outputusdpermtok: 2\n" +
+			"    outputusdpermtoken: 3\n",
+		key: "outputusdpermtoken",
+	}, {
+		name: "number as a key",
+		body: baseYAML + "pricing:\n  marginpercent: 25\n  1: x\n",
+		key:  "1 at line",
+	}, {
+		name: "bool as a key",
+		body: baseYAML + "webhook:\n  true: x\n",
+		key:  "true at line",
+	}, {
+		name: "null as a key",
+		body: baseYAML + "~: x\n",
+		key:  "null at line",
+	}, {
+		name: "second document",
+		body: baseYAML + "---\nbundletoken: 1\n",
+		key:  "2 YAML documents",
+	}, {
+		name: "pricing btcusd",
+		body: baseYAML + "pricing:\n  btcusd:\n    static: 1\n",
+		key:  "static",
+	}, {
+		name: "webhook",
+		body: baseYAML + "webhook:\n  secrets: s\n",
+		key:  "secrets",
+	}}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			path := writeConfig(t, c.body)
+			_, err := LoadConfig([]string{"--config", path})
+			require.ErrorContains(t, err, c.key)
+		})
+	}
+}
+
+// TestLoadConfigSample checks that the shipped sample config loads, and
+// that command line flags still override it.
+func TestLoadConfigSample(t *testing.T) {
+	cfg, err := LoadConfig([]string{
+		"--config", "lightmeter.sample.yaml",
+		"--dbpath", "/tmp/override.db",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/tmp/override.db", cfg.DBPath)
+	require.Equal(t, 25.0, cfg.Pricing.MarginPercent)
+	require.Contains(t, cfg.Models, "zai-org/GLM-4.7")
 }

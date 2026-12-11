@@ -33,7 +33,8 @@ retentiondays: 90
 
 # The per-model seller economics: what the upstream provider charges in USD
 # per million tokens. These entries are authoritative and survive upstream
-# refreshes.
+# refreshes. Both rates are required and must be positive. lightmeter refuses
+# to start on an unknown key anywhere in this file.
 models:
   "zai-org/GLM-4.7":
     inputusdpermtok: 0.55
@@ -44,8 +45,8 @@ models:
     # it to quote this many sats, never under it. Excludes bundletokens.
     # bundlesats: 1000
     # Optional: cached prompt tokens are billed at this USD per MTok price
-    # instead of the input price. Needs inputusdpermtok, and must not exceed
-    # it. Not allowed under pricing.defaultusd.
+    # instead of the input price. Must not exceed inputusdpermtok. Not
+    # allowed under pricing.defaultusd.
     # cachedinputusdpermtok: 0.1
 
 pricing:
