@@ -36,6 +36,7 @@ type Daemon struct {
 	store   *store.SQLiteStore
 	table   *pricing.Table
 	meter   *meterd.Server
+	rpc     *rpcServer
 	webhook *webhook.Server
 }
 
@@ -109,21 +110,32 @@ func NewDaemon(ctx context.Context, cfg *Config) (*Daemon, error) {
 		return nil, err
 	}
 
-	// The meterd server carries the metering mechanics; our store and
-	// rate table plug in through its options.
+	// The meterd server holds the metering mechanics; our store and
+	// rate table plug in through its options. Its own listener is never
+	// started: lightmeter serves the meterd handlers from its own gRPC
+	// server so it controls the transport credentials, see rpcserver.go.
 	mcfg := &meterd.Config{
-		ListenAddr:             cfg.ListenAddr,
 		BundleTokens:           cfg.BundleTokens,
 		DefaultModel:           cfg.DefaultModel,
 		EstimatedTokens:        cfg.EstimatedTokens,
 		MaxUnauthorizedBundles: cfg.MaxUnauthorizedBundles,
 		UnauthorizedBundleTTL:  cfg.UnauthorizedBundleTTL,
-		TLSCertPath:            cfg.TLSCertPath,
-		TLSKeyPath:             cfg.TLSKeyPath,
 	}
 	meter, err := meterd.NewServer(
 		mcfg, meterd.WithStore(st), meterd.WithRateSource(table),
 	)
+	if err != nil {
+		table.Stop()
+		_ = st.Close()
+		return nil, err
+	}
+
+	rpc, err := newRPCServer(rpcServerConfig{
+		ListenAddr:            cfg.ListenAddr,
+		TLSCertPath:           cfg.TLSCertPath,
+		TLSKeyPath:            cfg.TLSKeyPath,
+		UnauthorizedBundleTTL: cfg.UnauthorizedBundleTTL,
+	}, meter, st, logger)
 	if err != nil {
 		table.Stop()
 		_ = st.Close()
@@ -136,6 +148,7 @@ func NewDaemon(ctx context.Context, cfg *Config) (*Daemon, error) {
 		store: st,
 		table: table,
 		meter: meter,
+		rpc:   rpc,
 	}
 
 	if cfg.Webhook.ListenAddr != "" {
@@ -170,12 +183,12 @@ func modelUSD(m *ModelPricing) *pricing.ModelUSD {
 	}
 }
 
-// Start launches the rate table refresher, the pricesrpc server and the
-// webhook listener.
+// Start launches the rate table refresher, the pricesrpc server with its
+// bundle janitor, and the webhook listener.
 func (d *Daemon) Start() error {
 	d.table.Start()
 
-	if err := d.meter.Start(); err != nil {
+	if err := d.rpc.Start(); err != nil {
 		return err
 	}
 
@@ -195,6 +208,9 @@ func (d *Daemon) Stop() {
 		d.webhook.Stop()
 	}
 
+	// The rpc server drains in-flight calls first; meterd's Stop then
+	// only flushes the store, since its own workers never started.
+	d.rpc.Stop()
 	d.meter.Stop()
 	d.table.Stop()
 
