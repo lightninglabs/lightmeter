@@ -225,6 +225,88 @@ func TestRPCServerServerTLS(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestRPCServerRequiresClientCert checks that with a client CA configured a
+// caller reaches the metering calls only with a certificate issued by that
+// CA. Each refused caller here would get through server-only TLS.
+func TestRPCServerRequiresClientCert(t *testing.T) {
+	dir := t.TempDir()
+
+	serverCA := newTestCA(t, "server-ca")
+	clientCA := newTestCA(t, "client-ca")
+	otherCA := newTestCA(t, "other-ca")
+
+	_, srvCert, srvKey := serverCA.issue(t, x509.ExtKeyUsageServerAuth)
+	srv, _ := startTestRPCServer(t, rpcServerConfig{
+		TLSCertPath:     writeFile(t, dir, "tls.cert", srvCert),
+		TLSKeyPath:      writeFile(t, dir, "tls.key", srvKey),
+		TLSClientCAPath: writeFile(t, dir, "ca.pem", clientCA.pem),
+	})
+	addr := srv.Addr().String()
+
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA.cert)
+
+	// call presents cert, if given, whatever CAs the server asks for. A
+	// stock Go client would skip a certificate the server's CA list does
+	// not match, which would hide whether the server verifies it.
+	call := func(cert *tls.Certificate) error {
+		client := dial(t, addr, credentials.NewTLS(&tls.Config{
+			RootCAs: roots,
+			GetClientCertificate: func(
+				*tls.CertificateRequestInfo) (*tls.Certificate,
+				error) {
+
+				if cert == nil {
+					return &tls.Certificate{}, nil
+				}
+
+				return cert, nil
+			},
+		}))
+		_, err := getPrice(t, client)
+
+		return err
+	}
+
+	// A caller that trusts the server but presents no certificate is
+	// refused at the handshake, as aperture's pricer client is today.
+	require.Error(t, call(nil))
+
+	// So is a caller presenting a certificate from another CA.
+	other, _, _ := otherCA.issue(t, x509.ExtKeyUsageClientAuth)
+	require.Error(t, call(&other))
+
+	// A certificate from the configured client CA gets through.
+	client, _, _ := clientCA.issue(t, x509.ExtKeyUsageClientAuth)
+	require.NoError(t, call(&client))
+}
+
+// TestServerCredentialsClientCAErrors checks that an unusable client CA
+// fails at construction rather than serving without client auth.
+func TestServerCredentialsClientCAErrors(t *testing.T) {
+	dir := t.TempDir()
+
+	serverCA := newTestCA(t, "server-ca")
+	_, srvCert, srvKey := serverCA.issue(t, x509.ExtKeyUsageServerAuth)
+	cfg := rpcServerConfig{
+		TLSCertPath: writeFile(t, dir, "tls.cert", srvCert),
+		TLSKeyPath:  writeFile(t, dir, "tls.key", srvKey),
+	}
+
+	cfg.TLSClientCAPath = writeFile(t, dir, "junk.pem", []byte("junk"))
+	_, err := serverCredentials(cfg)
+	require.ErrorContains(t, err, "no certificates")
+
+	cfg.TLSClientCAPath = filepath.Join(dir, "missing.pem")
+	_, err = serverCredentials(cfg)
+	require.ErrorContains(t, err, "unable to read client CA")
+
+	_, err = serverCredentials(rpcServerConfig{
+		TLSClientCAPath: writeFile(t, dir, "ca.pem", serverCA.pem),
+	})
+	require.ErrorContains(t, err, "requires a server certificate")
+}
+
 // TestRPCServerJanitor checks that the listener runs the janitor meterd's
 // own Start would have run, so a bundle that is booked but never authorized
 // is reaped after its TTL.
@@ -255,4 +337,43 @@ func TestRPCServerJanitor(t *testing.T) {
 		_, ok := st.Get("token")
 		return !ok
 	}, 5*time.Second, 20*time.Millisecond)
+}
+
+// TestDaemonRequiresClientCert checks that a daemon built from a config with
+// tlsclientcapath refuses a caller without a client certificate and accepts
+// one with a certificate from that CA.
+func TestDaemonRequiresClientCert(t *testing.T) {
+	dir := t.TempDir()
+	serverCA := newTestCA(t, "server-ca")
+	clientCA := newTestCA(t, "client-ca")
+	_, srvCert, srvKey := serverCA.issue(t, x509.ExtKeyUsageServerAuth)
+
+	cfg := validConfig()
+	cfg.DBPath = filepath.Join(dir, "lm.db")
+	cfg.ListenAddr = "127.0.0.1:0"
+	cfg.Pricing.BTCUSD.StaticRate = 100000
+	cfg.TLSCertPath = writeFile(t, dir, "tls.cert", srvCert)
+	cfg.TLSKeyPath = writeFile(t, dir, "tls.key", srvKey)
+	cfg.TLSClientCAPath = writeFile(t, dir, "ca.pem", clientCA.pem)
+	require.NoError(t, cfg.validate())
+
+	d, err := NewDaemon(t.Context(), cfg)
+	require.NoError(t, err)
+	require.NoError(t, d.Start())
+	t.Cleanup(d.Stop)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(serverCA.cert)
+	addr := d.rpc.Addr().String()
+
+	_, err = getPrice(t, dial(t, addr, credentials.NewTLS(
+		&tls.Config{RootCAs: roots},
+	)))
+	require.Error(t, err, "caller without a client cert got through")
+
+	cc, _, _ := clientCA.issue(t, x509.ExtKeyUsageClientAuth)
+	_, err = getPrice(t, dial(t, addr, credentials.NewTLS(
+		&tls.Config{RootCAs: roots, Certificates: []tls.Certificate{cc}},
+	)))
+	require.NoError(t, err)
 }

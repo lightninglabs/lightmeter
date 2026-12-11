@@ -134,6 +134,7 @@ func NewDaemon(ctx context.Context, cfg *Config) (*Daemon, error) {
 		ListenAddr:            cfg.ListenAddr,
 		TLSCertPath:           cfg.TLSCertPath,
 		TLSKeyPath:            cfg.TLSKeyPath,
+		TLSClientCAPath:       cfg.TLSClientCAPath,
 		UnauthorizedBundleTTL: cfg.UnauthorizedBundleTTL,
 	}, meter, st, logger)
 	if err != nil {

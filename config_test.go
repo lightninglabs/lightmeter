@@ -25,22 +25,50 @@ func TestValidateBaseline(t *testing.T) {
 }
 
 // TestValidatePlaintextNonLoopback checks that a plaintext gRPC listener
-// is refused off loopback: the metering calls are unauthenticated and
-// move money.
+// is refused off loopback: the metering calls move balances.
 func TestValidatePlaintextNonLoopback(t *testing.T) {
 	cfg := validConfig()
 	cfg.ListenAddr = "0.0.0.0:10020"
 	require.Error(t, cfg.validate())
 
-	// TLS makes the same bind acceptable.
+	// An empty host binds every interface too.
+	cfg.ListenAddr = ":10020"
+	require.Error(t, cfg.validate())
+
+	// Loopback binds stay fine in plaintext.
+	for _, addr := range []string{
+		"127.0.0.1:10020", "localhost:10020", "[::1]:10020",
+	} {
+		cfg = validConfig()
+		cfg.ListenAddr = addr
+		require.NoError(t, cfg.validate(), addr)
+	}
+}
+
+// TestValidateNonLoopbackRequiresClientAuth checks that server-only TLS is
+// not enough off loopback: it encrypts the link but accepts any caller, so
+// a client CA (mutual TLS) is required.
+func TestValidateNonLoopbackRequiresClientAuth(t *testing.T) {
+	cfg := validConfig()
+	cfg.ListenAddr = "10.0.0.5:10020"
+	cfg.TLSCertPath = "/tls.cert"
+	cfg.TLSKeyPath = "/tls.key"
+	require.ErrorContains(t, cfg.validate(), "tlsclientcapath")
+
+	// A client CA makes the same bind acceptable.
+	cfg.TLSClientCAPath = "/client-ca.pem"
+	require.NoError(t, cfg.validate())
+
+	// Server-only TLS stays fine on loopback.
+	cfg = validConfig()
 	cfg.TLSCertPath = "/tls.cert"
 	cfg.TLSKeyPath = "/tls.key"
 	require.NoError(t, cfg.validate())
 
-	// Loopback binds stay fine in plaintext.
+	// A client CA without a server certificate cannot work.
 	cfg = validConfig()
-	cfg.ListenAddr = "localhost:10020"
-	require.NoError(t, cfg.validate())
+	cfg.TLSClientCAPath = "/client-ca.pem"
+	require.ErrorContains(t, cfg.validate(), "requires tlscertpath")
 }
 
 // TestValidateWebhookPath checks that an enabled webhook listener needs a

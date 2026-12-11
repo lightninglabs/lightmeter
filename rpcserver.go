@@ -2,9 +2,11 @@ package lightmeter
 
 import (
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"sync"
 	"time"
 
@@ -33,6 +35,10 @@ type rpcServerConfig struct {
 	// plaintext when both are empty.
 	TLSCertPath string
 	TLSKeyPath  string
+
+	// TLSClientCAPath turns on mutual TLS: every caller must present a
+	// certificate that chains to a CA in this PEM bundle.
+	TLSClientCAPath string
 
 	// UnauthorizedBundleTTL is how long a never-authorized bundle is
 	// kept before the janitor reaps it. Zero selects meterd's default.
@@ -95,6 +101,11 @@ func serverCredentials(cfg rpcServerConfig) (credentials.TransportCredentials,
 	error) {
 
 	if cfg.TLSCertPath == "" {
+		if cfg.TLSClientCAPath != "" {
+			return nil, fmt.Errorf("a client CA requires a " +
+				"server certificate")
+		}
+
 		return nil, nil
 	}
 
@@ -106,6 +117,23 @@ func serverCredentials(cfg rpcServerConfig) (credentials.TransportCredentials,
 	tlsCfg := &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS12,
+	}
+
+	if cfg.TLSClientCAPath != "" {
+		caPEM, err := os.ReadFile(cfg.TLSClientCAPath)
+		if err != nil {
+			return nil, fmt.Errorf("unable to read client CA "+
+				"%s: %w", cfg.TLSClientCAPath, err)
+		}
+
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("no certificates found in "+
+				"client CA %s", cfg.TLSClientCAPath)
+		}
+
+		tlsCfg.ClientCAs = pool
+		tlsCfg.ClientAuth = tls.RequireAndVerifyClientCert
 	}
 
 	return credentials.NewTLS(tlsCfg), nil
@@ -121,7 +149,8 @@ func (s *rpcServer) Start() error {
 	s.listener = listener
 
 	s.log.Info("Prices server listening", "addr", listener.Addr(),
-		"tls", s.cfg.TLSCertPath != "")
+		"tls", s.cfg.TLSCertPath != "",
+		"client_auth", s.cfg.TLSClientCAPath != "")
 
 	s.wg.Add(1)
 	go func() {
