@@ -50,6 +50,20 @@ lightmeter only ever sees GetPrice. The Baseten API key lives in aperture's
 service headers; lightmeter needs a key only when model discovery is
 enabled (`baseten.apikeypath`).
 
+lightmeter refuses to start on a config it cannot trust:
+
+- **Unknown keys.** The file is decoded strictly. A key lightmeter does not
+  know, at any level, is an error that names the key and its line, so a
+  typo never leaves a setting at its default.
+- **Models without both rates.** Every entry in `models`, and
+  `pricing.defaultusd` when set, needs `inputusdpermtok` and
+  `outputusdpermtok`, both positive. An empty entry or a missing rate is an
+  error, not a free model.
+
+At startup it logs one `Model priced` line per model with its rates in msat
+per thousand tokens, its bundle size and the bundle price in sats. Check
+those against what you meant to charge before pointing aperture at it.
+
 Keep both listeners on localhost or a private network. The gRPC interface
 trusts its caller (aperture) completely: `ReportUsage` debits balances, so
 the daemon refuses to start with a plaintext gRPC listener on anything but

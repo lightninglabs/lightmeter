@@ -7,8 +7,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"math/big"
+	"slices"
 	"sync"
 	"time"
 
@@ -73,19 +75,24 @@ func bundleTokensForSats(bundleSats, inPerK, outPerK int64) int64 {
 	}
 	n := max(tokens.Int64(), 1)
 
-	// quote is meterd's ceil(n * rateSum / 2,000,000), computed in big
-	// integers so a large bundle cannot overflow.
-	quote := func(n int64) *big.Int {
-		v := new(big.Int).Mul(big.NewInt(n), big.NewInt(rateSum))
-		v.Add(v, big.NewInt(1_999_999))
+	if bundleQuote(n, inPerK, outPerK).Cmp(big.NewInt(bundleSats)) < 0 &&
+		n < math.MaxInt64 {
 
-		return v.Quo(v, big.NewInt(2_000_000))
-	}
-	if quote(n).Cmp(big.NewInt(bundleSats)) < 0 && n < math.MaxInt64 {
 		n++
 	}
 
 	return n
+}
+
+// bundleQuote is meterd's bundle price in sats, ceil(tokens * (in + out) /
+// 2,000,000) for per-thousand-token rates, computed in big integers so a
+// large bundle cannot overflow.
+func bundleQuote(tokens, inPerK, outPerK int64) *big.Int {
+	v := new(big.Int).Mul(big.NewInt(tokens), big.NewInt(inPerK))
+	v.Add(v, new(big.Int).Mul(big.NewInt(tokens), big.NewInt(outPerK)))
+	v.Add(v, big.NewInt(1_999_999))
+
+	return v.Quo(v, big.NewInt(2_000_000))
 }
 
 // TableConfig configures a Table.
@@ -178,8 +185,28 @@ func NewTable(ctx context.Context, cfg TableConfig) (*Table, error) {
 		return nil, fmt.Errorf("unable to compute the initial rate "+
 			"table: %w", err)
 	}
+	t.logPrices()
 
 	return t, nil
+}
+
+// logPrices logs every model's rates and bundle price from the current
+// snapshot, so an operator can check what each model sells for.
+func (t *Table) logPrices() {
+	t.mtx.RLock()
+	defer t.mtx.RUnlock()
+
+	for _, name := range slices.Sorted(maps.Keys(t.entries)) {
+		e := t.entries[name]
+		in := e.rates.InputMsatPerThousandTokens
+		out := e.rates.OutputMsatPerThousandTokens
+		t.log.Info("Model priced", "model", name,
+			"input_msat_per_ktok", in,
+			"output_msat_per_ktok", out,
+			"bundle_tokens", e.bundleTokens,
+			"bundle_sats",
+			bundleQuote(e.bundleTokens, in, out).Int64())
+	}
 }
 
 // Start launches the periodic refresher when a refresh interval is
@@ -281,6 +308,13 @@ func (t *Table) refresh(ctx context.Context) error {
 
 	entries := make(map[string]*modelEntry, len(usd))
 	for name, m := range usd {
+		// Every model needs a price in both directions: a zero rate
+		// would quote that direction as free.
+		if !(m.InputUSDPerMTok > 0 && m.OutputUSDPerMTok > 0) {
+			return fmt.Errorf("model %s: input and output USD "+
+				"rates must both be positive", name)
+		}
+
 		bundleTokens := t.cfg.BundleTokens
 		if m.BundleTokens > 0 {
 			bundleTokens = m.BundleTokens
