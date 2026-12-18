@@ -87,9 +87,11 @@ allows. The states:
   in count.
 - **Active**: at least one authorized request has used it (which implies
   the invoice was paid, since aperture only authorizes valid preimages).
-  Balance decreases with each usage report, never below zero.
-- **Exhausted**: balance hit zero. The next AuthorizeRequest is denied with
-  a fresh quote; the buyer pays again and continues with a new credential.
+  Balance decreases with each usage report. A report larger than what is
+  left takes it below zero, so the overrun stays on record.
+- **Exhausted**: balance at or below zero. The next AuthorizeRequest is
+  denied with a fresh quote; the buyer pays again and continues with a new
+  credential.
 
 The buyer's token cache (in `@aperture/client`) holds the credential until
 it stops working, so the per-request happy path costs zero extra round

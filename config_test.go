@@ -2,7 +2,10 @@ package lightmeter
 
 import (
 	"testing"
+	"time"
 
+	"github.com/lightninglabs/aperture/meterd"
+	"github.com/lightninglabs/lightmeter/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,6 +25,48 @@ func validConfig() *Config {
 // TestValidateBaseline checks that the reference config is accepted.
 func TestValidateBaseline(t *testing.T) {
 	require.NoError(t, validConfig().validate())
+}
+
+// TestValidateReservationTTL checks that the reservation TTL defaults to 30
+// minutes and that a value below a minute is refused.
+func TestValidateReservationTTL(t *testing.T) {
+	cfg := validConfig()
+	require.Equal(t, 30*time.Minute, cfg.ReservationTTL)
+
+	cfg.ReservationTTL = time.Minute
+	require.NoError(t, cfg.validate())
+
+	for _, ttl := range []time.Duration{
+		0, -time.Minute, 30 * time.Nanosecond, 59 * time.Second,
+	} {
+		cfg.ReservationTTL = ttl
+		require.ErrorContains(t, cfg.validate(), "reservationttl")
+	}
+}
+
+// TestStoreConfig checks that the daemon hands its settings on to the store.
+func TestStoreConfig(t *testing.T) {
+	cfg := validConfig()
+	cfg.ReservationTTL = 45 * time.Minute
+	cfg.RetentionDays = 7
+	cfg.MaxUnauthorizedBundles = 12
+	cfg.UnauthorizedBundleTTL = 2 * time.Hour
+
+	require.Equal(t, store.StoreConfig{
+		Path:            cfg.DBPath,
+		MaxUnauthorized: 12,
+		MinEvictionAge:  2 * time.Hour,
+		Retention:       7 * 24 * time.Hour,
+		ReservationTTL:  45 * time.Minute,
+	}, storeConfig(cfg))
+
+	// Without a TTL for unauthorized bundles the eviction age falls back
+	// to meterd's default.
+	cfg.UnauthorizedBundleTTL = 0
+	require.Equal(
+		t, meterd.DefaultUnauthorizedBundleTTL,
+		storeConfig(cfg).MinEvictionAge,
+	)
 }
 
 // TestValidatePlaintextNonLoopback checks that a plaintext gRPC listener

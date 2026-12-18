@@ -39,10 +39,9 @@ type Daemon struct {
 	webhook *webhook.Server
 }
 
-// NewDaemon wires a Daemon from the given configuration.
-func NewDaemon(ctx context.Context, cfg *Config) (*Daemon, error) {
-	logger := slog.Default()
-
+// storeConfig returns the store's configuration for the given daemon
+// configuration.
+func storeConfig(cfg *Config) store.StoreConfig {
 	// The eviction age floor matches the janitor's TTL: within it a
 	// paid-but-not-yet-used bundle is immune to count eviction, and
 	// beyond it the janitor reaps unauthorized bundles anyway.
@@ -51,13 +50,21 @@ func NewDaemon(ctx context.Context, cfg *Config) (*Daemon, error) {
 		minEvictionAge = meterd.DefaultUnauthorizedBundleTTL
 	}
 
-	st, err := store.NewSQLiteStore(store.StoreConfig{
+	return store.StoreConfig{
 		Path:            cfg.DBPath,
 		MaxUnauthorized: cfg.MaxUnauthorizedBundles,
 		MinEvictionAge:  minEvictionAge,
 		Retention: time.Duration(cfg.RetentionDays) *
 			24 * time.Hour,
-	})
+		ReservationTTL: cfg.ReservationTTL,
+	}
+}
+
+// NewDaemon wires a Daemon from the given configuration.
+func NewDaemon(ctx context.Context, cfg *Config) (*Daemon, error) {
+	logger := slog.Default()
+
+	st, err := store.NewSQLiteStore(storeConfig(cfg))
 	if err != nil {
 		return nil, fmt.Errorf("unable to open store: %w", err)
 	}

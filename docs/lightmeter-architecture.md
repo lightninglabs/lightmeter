@@ -194,7 +194,7 @@ stateDiagram-v2
     Booked --> Expired: ExpireStale(ttl) from janitor<br/>authorized = 0 and age > ttl
     Booked --> Active: AuthorizeRequest -> SQLiteStore.Authorize<br/>authorized = 1
     Active --> Active: ReportUsage -> SQLiteStore.DebitUsage<br/>remaining -= debit, usage_events row
-    Active --> Exhausted: Debit clamps remaining at 0 (MAX)<br/>or reservations cover remaining
+    Active --> Exhausted: Debit takes remaining to 0 or below<br/>or reservations cover remaining
     Exhausted --> [*]: AuthorizeRequest denies with PriceSats,<br/>buyer pays a new challenge
     Evicted --> [*]
     Expired --> [*]
@@ -203,8 +203,9 @@ stateDiagram-v2
 `Active` and `Exhausted` bundle rows are never deleted: only rows with
 `authorized = 0` are eligible for eviction and expiry, and the retention sweep
 touches only the event tables. A bundle that is used once is therefore kept
-indefinitely, with `remaining_tokens` at zero when spent. `Exhausted` is not a
-stored value: it is the condition `remaining_tokens - reservations <= 0`
+indefinitely, with `remaining_tokens` at zero when spent, or below zero by
+what its requests used past the balance. `Exhausted` is not a stored
+value: it is the condition `remaining_tokens - reservations <= 0`
 evaluated in `Authorize`.
 
 The whole path, from the first request to the reconciliation report, crosses
@@ -277,12 +278,12 @@ The numbered steps below name the function that performs each one.
    implements `meterd.UsageLedger`) then releases the oldest reservation of
    exactly the reported estimate (none if no reservation has that size, for
    example after it aged out), and in one transaction subtracts the debit
-   (clamped at zero) and appends a `usage_events` row that also records how
-   the debit was determined (the split with its rates, a total, or the
-   estimate) and the balance left. On every admitted request the server
-   also hands the store the payment hash of the authorizing credential,
-   kept once per token in `token_payments`. Together they let a seller
-   issue receipts a buyer can recompute.
+   (a debit larger than the balance leaves it negative) and appends a
+   `usage_events` row that also records how the debit was determined (the
+   split with its rates, a total, or the estimate) and the balance left. On
+   every admitted request the server also hands the store the payment hash
+   of the authorizing credential, kept once per token in `token_payments`.
+   Together they let a seller issue receipts a buyer can recompute.
 5. **Ingest.** Independently, Baseten posts billing events to
    `webhook.Server.handleWebhook`, which stores them in `provider_events`.
 6. **Reconcile.** `GET /recon` calls `SQLiteStore.ReconReport`, which sums
@@ -296,7 +297,7 @@ mutex. It is not persisted, so a restart drops every in-flight reservation by
 design. `pricesrpc` does not correlate a usage report with the authorization
 that preceded it by anything but the echoed `ReservedEstimate`, so
 `releaseLocked` releases up to that amount from the oldest entries first.
-Entries older than `maxReservationAge` (10 minutes) are discarded in
+Entries older than `reservationttl` (30 minutes by default) are discarded in
 `reservedLocked`, which is also called for every token by `ExpireStale`.
 `Debit` releases before it opens the transaction, so a failed transaction
 still releases the reservation.
@@ -431,7 +432,7 @@ erDiagram
         TEXT token_id PK "hex L402 token ID"
         TEXT model "canonical model at booking"
         INTEGER price_sats "quote at ChallengeMinted"
-        INTEGER remaining_tokens "clamped at 0 by Debit"
+        INTEGER remaining_tokens "negative after an overrun"
         INTEGER created_at "unix seconds"
         INTEGER authorized "0 until first Authorize"
     }
