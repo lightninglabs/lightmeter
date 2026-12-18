@@ -145,7 +145,7 @@ pricing:
 
 ```
 INFO Rate table refreshed models=1 btc_usd=100000
-[INF] METR: Prices server listening on 127.0.0.1:10020
+INFO Prices server listening addr=127.0.0.1:10020 tls=false client_auth=false
 INFO lightmeter running listen=127.0.0.1:10020 db=lightmeter.db
 ```
 
@@ -227,6 +227,7 @@ go build -o lightmeterd ./cmd/lightmeterd
 | Path | What lives there |
 |---|---|
 | `lightmeter.go` | `Daemon` and `Main()`: builds the store and price table and hands both to `meterd.NewServer` |
+| `rpcserver.go` | the gRPC listener (plaintext, TLS or mutual TLS) serving the `meterd` handlers, plus the bundle janitor |
 | `config.go` | YAML plus flags. Nested settings (`models`, `pricing`, `webhook`) are YAML only. |
 | `pricing/` | `Table` implements `meterd.RateSource`; `MsatPerThousandTokens` is the USD to msat conversion |
 | `store/` | `SQLiteStore` implements `meterd.Store`, plus the usage ledger and `ReconReport` |
@@ -243,8 +244,10 @@ go build -o lightmeterd ./cmd/lightmeterd
   a default would let a cheap bundle pay for an expensive model.
 - `go.mod` must copy aperture's `replace` directives, since Go does not apply
   them transitively. After bumping aperture, diff the two.
-- The gRPC listener trusts its caller completely (`ReportUsage` moves
-  balances), so the daemon refuses plaintext on any address but loopback.
+- The gRPC listener has no application-level authentication (`ReportUsage`
+  moves balances), so the daemon refuses any address but loopback unless
+  mutual TLS (`tlsclientcapath`) checks the caller. Server-only TLS is not
+  enough.
 
 **Checking your work against a running daemon:** use the `grpcurl` call from
 step 4. `GetPrice` exercises config loading, the price table and the

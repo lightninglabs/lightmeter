@@ -3,9 +3,16 @@
 listenaddr: "127.0.0.1:10020"
 
 # TLS for the gRPC interface. Plaintext when unset, matching aperture's
-# dynamicprice.insecure mode.
+# dynamicprice.insecure mode. Server-only TLS encrypts the link but does
+# not identify the caller, so on its own it is only accepted on loopback.
 # tlscertpath: "/path/to/tls.cert"
 # tlskeypath: "/path/to/tls.key"
+
+# A PEM bundle of the CAs client certificates must chain to. Setting it
+# turns on mutual TLS: callers without a valid client certificate cannot
+# connect. Required for any listenaddr that is not loopback. aperture's
+# pricer cannot present a client certificate yet; see docs/operations.md.
+# tlsclientcapath: "/path/to/client-ca.pem"
 
 # The sqlite database bundle balances, the usage ledger and provider
 # billing events are stored in.

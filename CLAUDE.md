@@ -17,6 +17,10 @@ exposure.
 - `lightmeter.go` — `Daemon` wiring and `Main()`: builds the store and the
   pricing table, hands both to `meterd.NewServer` via `WithStore` /
   `WithRateSource`, starts the gRPC and webhook listeners.
+- `rpcserver.go`: the pricesrpc gRPC listener (plaintext, TLS, or mutual
+  TLS) with `meterd.Server` registered as the handler, plus the store
+  janitor. meterd's own `Start` is not used: it offers server-side TLS
+  only.
 - `config.go` — YAML + flags config (`LoadConfig`), following meterd's
   pattern. Nested knobs (models map, pricing, webhook) are YAML-only.
 - `pricing/` — the economics. `Table` implements `meterd.RateSource`:
@@ -53,6 +57,8 @@ exposure.
   (`MsatPerThousandTokens` floors at 1 msat for any positive USD price).
 - go.mod must mirror aperture's `replace` directives (protobuf hex-display,
   ellemouton/lndclient); replaces do not apply transitively.
+- A non-loopback gRPC listener requires mutual TLS (`tlsclientcapath`);
+  server-only TLS does not identify the caller.
 - A failed table refresh keeps the previous snapshot; only the initial
   refresh (at `NewTable`) is fatal.
 - Configured models are authoritative; `/v1/models` discovery only adds
