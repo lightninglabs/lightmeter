@@ -375,7 +375,11 @@ func (t *Table) refresh(ctx context.Context) error {
 // non-empty identifier absent from the table fails closed, per the
 // meterd.RateSource contract: the server's model mismatch guard relies on
 // unknown models failing resolution, otherwise an unpriced upstream model
-// could ride a cheap bundle through the proxy.
+// could ride a cheap bundle through the proxy. An unknown model, and a
+// request naming no model when no default is configured, wrap
+// meterd.ErrUnknownModel, so meterd answers them as the client's error
+// (InvalidArgument, a 400 at the proxy). A configured default that is not
+// in the table is the seller's error and stays an internal one.
 func (t *Table) ResolveModel(model string) (string, *meterd.ModelConfig,
 	error) {
 
@@ -387,17 +391,25 @@ func (t *Table) ResolveModel(model string) (string, *meterd.ModelConfig,
 			return model, entry.rates, nil
 		}
 
-		return "", nil, fmt.Errorf("unknown model %q", model)
+		return "", nil, fmt.Errorf("%w: %q", meterd.ErrUnknownModel,
+			model)
 	}
 
-	if t.cfg.DefaultModel != "" {
-		if entry, ok := t.entries[t.cfg.DefaultModel]; ok {
-			return t.cfg.DefaultModel, entry.rates, nil
-		}
+	if t.cfg.DefaultModel == "" {
+		return "", nil, fmt.Errorf("%w: no model named in the request "+
+			"and no default model configured",
+			meterd.ErrUnknownModel)
 	}
 
-	return "", nil, fmt.Errorf("no model named in the request and no " +
-		"default model configured")
+	entry, ok := t.entries[t.cfg.DefaultModel]
+	if !ok {
+		// The operator's default is missing from the table, which is
+		// the seller's error, not the client's, so it stays internal.
+		return "", nil, fmt.Errorf("default model %q is not priced",
+			t.cfg.DefaultModel)
+	}
+
+	return t.cfg.DefaultModel, entry.rates, nil
 }
 
 // BundleTokens returns the bundle size sold for the given model, falling

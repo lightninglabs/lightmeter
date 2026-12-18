@@ -11,9 +11,10 @@ replace github.com/lightninglabs/lndclient => github.com/ellemouton/lndclient v0
 require (
 	github.com/goccy/go-yaml v1.15.23
 	github.com/jessevdk/go-flags v1.6.1
-	github.com/lightninglabs/aperture v0.6.5-0.20261207104051-6640f25ec158
+	github.com/lightninglabs/aperture v0.6.5-0.20261207182023-3712ae4a2387
 	github.com/lightningnetwork/lnd v0.21.0-beta.rc2.0.20260630214209-40c64f9db30d
 	github.com/stretchr/testify v1.12.1
+	google.golang.org/grpc v1.83.2
 	modernc.org/sqlite v1.29.10
 )
 
@@ -37,7 +38,6 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
-	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 	gopkg.in/macaroon.v2 v2.1.0 // indirect
 	modernc.org/gc/v3 v3.0.0-20240107210532-573471604cb6 // indirect
